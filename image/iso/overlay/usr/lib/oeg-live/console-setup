@@ -1,0 +1,37 @@
+#!/bin/bash
+# Live ISO only: run by agetty on the display and serial consoles. Until an
+# administrator exists, create one; then hand over to the normal login. This
+# script never opens a shell.
+set -u
+trap 'exit 1' INT
+trap '' QUIT TSTP
+
+have_admin() { [[ -n $(getent group sudo | cut -d: -f4) ]]; }
+
+exec 9>/run/oeg-live-setup.lock
+while ! have_admin; do
+  printf '\nOpenEdge Gate live session. Nothing on attached disks has been changed.\n'
+  printf 'No network addresses are configured yet.\n\n'
+  read -r -p 'New administrator name: ' name || exit 1
+  have_admin && break
+  if [[ ! $name =~ ^[a-z][a-z0-9_-]{0,30}$ ]] || getent passwd "$name" >/dev/null || getent group "$name" >/dev/null; then
+    echo 'Use a new name: lower-case letters, digits, - or _.'
+    continue
+  fi
+  # The other console may be provisioning at the same moment.
+  flock -n 9 || { echo 'Setup is in progress on the other console.'; sleep 5; continue; }
+  if ! have_admin; then
+    adduser --quiet --disabled-password --gecos '' "$name" || { flock -u 9; continue; }
+    if passwd "$name" && adduser --quiet "$name" sudo; then
+      echo "Administrator $name created. Log in below."
+    else
+      deluser --quiet --remove-home "$name"
+    fi
+  fi
+  flock -u 9
+done
+exec 9>&-
+if ! /usr/lib/oeg-live/network-setup; then
+  printf '\nThe gateway is not configured. You can inspect the failure from this console.\n'
+fi
+exec /bin/login

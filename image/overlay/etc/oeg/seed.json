@@ -1,0 +1,29 @@
+{
+  "gateway": {
+    "hostname": "oeg-lab1",
+    "lab_name": "networking-workshop",
+    "inline_config": {
+      "system": {"hostname": "oeg-lab1", "timezone": "UTC"},
+      "interfaces": [
+        {"name": "lan1", "device": "eth0", "address": "192.168.10.1", "prefix": 24, "role": "lan"},
+        {"name": "wan1", "device": "eth1", "address": "203.0.113.2", "prefix": 24, "role": "wan", "wan": true}
+      ],
+      "routes": [
+        {"dst": "0.0.0.0/0", "via": "203.0.113.1", "iface": "wan1"}
+      ],
+      "firewall": {
+        "zones": [
+          {"name": "lan", "interfaces": ["lan1"]},
+          {"name": "wan", "interfaces": ["wan1"]}
+        ],
+        "policies": [
+          {"name": "lan-to-wan", "from": "lan", "to": "wan", "action": "accept",
+           "services": [{"proto": "tcp", "ports": [80, 443]}, {"proto": "udp", "port": 53}, {"proto": "icmp"}]}
+        ]
+      },
+      "vpn": {},
+      "routing": {},
+      "logging": {}
+    }
+  }
+}

@@ -1,0 +1,216 @@
+#!/bin/bash
+# Guided first-boot network setup for the live USB session.
+#
+# The live image intentionally ships without a workshop seed because interface
+# names and addresses are hardware-specific. This program creates a minimal,
+# static two-zone gateway configuration, commits it through the normal firstboot
+# path, and starts the same netd/deploy units used by the installed image.
+set -eu
+
+root_dir=${OEG_LIVE_ROOT:-/}
+state="$root_dir/var/lib/oeg"
+seed="$root_dir/etc/oeg/seed.json"
+sys_class_net=${OEG_SYS_CLASS_NET:-$root_dir/sys/class/net}
+lock_file="$root_dir/run/oeg-live-network.lock"
+marker="$state/live-configured"
+
+fail() {
+  printf 'Network setup failed: %s\n' "$*" >&2
+  return 1
+}
+
+valid_cidr() {
+  python3 - "$1" <<'PY'
+import ipaddress
+import sys
+
+try:
+    value = ipaddress.ip_interface(sys.argv[1])
+    if value.version != 4 or value.ip.is_unspecified or value.ip == value.network.network_address:
+        raise ValueError
+    if value.network.prefixlen < 1 or value.network.prefixlen > 30:
+        raise ValueError
+except (ValueError, IndexError):
+    raise SystemExit(1)
+PY
+}
+
+valid_gateway() {
+  python3 - "$1" "$2" <<'PY'
+import ipaddress
+import sys
+
+try:
+    gateway = ipaddress.ip_address(sys.argv[1])
+    network = ipaddress.ip_interface(sys.argv[2]).network
+    if gateway.version != 4 or gateway not in network or gateway.is_unspecified:
+        raise ValueError
+except (ValueError, IndexError):
+    raise SystemExit(1)
+PY
+}
+
+interfaces() {
+  ip -o link show | awk -F': ' '
+    $2 !~ /^lo([:@]|$)/ {
+      split($2, name, "@")
+      if (!seen[name[1]]++) print name[1]
+    }
+  ' | sort -u
+}
+
+choose_interface() {
+  local prompt=$1 default=$2 value index
+  while :; do
+    read -r -p "$prompt [$default] (s to skip): " value || return 1
+    value=${value:-$default}
+    [[ $value == s ]] && return 2
+    if [[ $value =~ ^[0-9]+$ ]]; then
+      index=$((10#$value))
+      if ((index >= 0 && index < ${#devices[@]})); then
+        printf '%s' "${devices[index]}"
+        return 0
+      fi
+    fi
+    echo 'Choose one of the displayed interface numbers.'
+  done
+}
+
+activate() {
+  install -d -m 0700 "$state"
+  printf '\nApplying the gateway configuration...\n'
+  if ! systemctl start oeg-firstboot.service; then
+    fail 'oeg-firstboot.service did not commit the configuration'
+    return 1
+  fi
+  if ! systemctl start oeg-netd.service; then
+    fail 'oeg-netd.service could not configure the interfaces'
+    return 1
+  fi
+  if ! systemctl start oeg-deploy.service; then
+    fail 'oeg-deploy.service could not load the firewall policy'
+    return 1
+  fi
+  touch "$marker"
+  chmod 0600 "$marker"
+  echo 'Gateway is active: LAN forwarding, nftables policy, and static routing are loaded.'
+  echo 'The live session is non-persistent; repeat setup after reboot unless this image is installed.'
+}
+
+# A second console may invoke the agetty helper while the first console is
+# answering prompts. Wait for the first run, then observe its committed state.
+install -d -m 0755 "$(dirname "$lock_file")"
+exec 8>"$lock_file"
+flock 8
+if [[ -e "$marker" && -e "$state/current" ]]; then
+  exit 0
+fi
+if [[ -e "$state/current" ]]; then
+  activate
+  exit $?
+fi
+
+mapfile -t devices < <(interfaces)
+if ((${#devices[@]} < 2)); then
+  fail 'at least two non-loopback interfaces are required'
+  exit 1
+fi
+
+printf '\nOpenEdge Gate gateway setup\n'
+printf 'This configures the live session only. Attached disks are not modified.\n\n'
+printf 'Detected interfaces:\n'
+for i in "${!devices[@]}"; do
+  dev=${devices[i]}
+  mac=unknown
+  [[ -r "$sys_class_net/$dev/address" ]] && mac=$(cat "$sys_class_net/$dev/address")
+  printf '  [%s] %s  MAC %s\n' "$i" "$dev" "$mac"
+done
+
+lan_dev=$(choose_interface 'LAN interface number' 0) || exit 1
+while :; do
+  wan_dev=$(choose_interface 'WAN interface number' 1) || exit 1
+  [[ $wan_dev != "$lan_dev" ]] && break
+  echo 'LAN and WAN must be different interfaces.'
+done
+
+while :; do
+  read -r -p 'LAN IPv4 address/prefix [192.168.10.1/24]: ' lan_cidr || exit 1
+  lan_cidr=${lan_cidr:-192.168.10.1/24}
+  valid_cidr "$lan_cidr" && break
+  echo 'Enter a usable IPv4 host address with a prefix from /1 through /30.'
+done
+
+while :; do
+  read -r -p 'WAN IPv4 address/prefix [203.0.113.2/24]: ' wan_cidr || exit 1
+  wan_cidr=${wan_cidr:-203.0.113.2/24}
+  valid_cidr "$wan_cidr" && break
+  echo 'Enter a usable IPv4 host address with a prefix from /1 through /30.'
+done
+
+while :; do
+  read -r -p 'WAN default gateway [203.0.113.1]: ' gateway || exit 1
+  gateway=${gateway:-203.0.113.1}
+  valid_gateway "$gateway" "$wan_cidr" && break
+  echo 'The gateway must be an IPv4 address inside the WAN network.'
+done
+
+while :; do
+  read -r -p 'Gateway hostname [oeg]: ' hostname || exit 1
+  hostname=${hostname:-oeg}
+  [[ $hostname =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] && break
+  echo 'Use a DNS hostname: letters, digits, and hyphens; no leading/trailing hyphen.'
+done
+
+python3 - "$seed" "$hostname" "$lan_dev" "$lan_cidr" "$wan_dev" "$wan_cidr" "$gateway" <<'PY'
+import ipaddress
+import json
+import os
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+hostname, lan_dev, lan_cidr, wan_dev, wan_cidr, gateway = sys.argv[2:]
+lan = ipaddress.ip_interface(lan_cidr)
+wan = ipaddress.ip_interface(wan_cidr)
+doc = {
+    "gateway": {
+        "hostname": hostname,
+        "lab_name": "live-usb",
+        "inline_config": {
+            "system": {"hostname": hostname, "timezone": "UTC"},
+            "interfaces": [
+                {"name": "lan1", "device": lan_dev, "address": str(lan.ip),
+                 "prefix": lan.network.prefixlen, "role": "lan"},
+                {"name": "wan1", "device": wan_dev, "address": str(wan.ip),
+                 "prefix": wan.network.prefixlen, "role": "wan", "wan": True},
+            ],
+            "routes": [{"dst": "0.0.0.0/0", "via": gateway, "iface": "wan1"}],
+            "firewall": {
+                "zones": [
+                    {"name": "lan", "interfaces": ["lan1"]},
+                    {"name": "wan", "interfaces": ["wan1"]},
+                ],
+                "policies": [
+                    {"name": "lan-to-wan-web", "from": "lan", "to": "wan",
+                     "action": "accept", "services": [{"proto": "tcp", "ports": [80, 443]}]},
+                    {"name": "lan-to-wan-dns", "from": "lan", "to": "wan",
+                     "action": "accept", "services": [{"proto": "udp", "port": 53}]},
+                    {"name": "lan-to-wan-icmp", "from": "lan", "to": "wan",
+                     "action": "accept", "services": [{"proto": "icmp"}]},
+                ],
+                "nat": [{"from": "lan", "to": "wan", "action": "masquerade"}],
+            },
+            "vpn": {},
+            "routing": {},
+            "logging": {},
+        },
+    },
+}
+path.parent.mkdir(parents=True, exist_ok=True)
+tmp = path.with_suffix('.tmp')
+tmp.write_text(json.dumps(doc, indent=2) + '\n')
+os.chmod(tmp, 0o644)
+os.replace(tmp, path)
+PY
+
+activate

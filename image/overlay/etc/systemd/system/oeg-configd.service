@@ -1,0 +1,33 @@
+[Unit]
+Description=OpenEdge Gate management API
+Documentation=file:///usr/share/doc/oeg/README.md
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=oeg
+Group=oeg
+ExecStartPre=+/usr/lib/oeg/oeg-token-init
+ExecStart=/usr/bin/python3 -m oeg.api --listen 127.0.0.1 --port 8080 \
+    --state /var/lib/oeg --token-file /etc/oeg/api.token
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/var/lib/oeg
+
+[Install]
+WantedBy=multi-user.target

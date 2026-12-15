@@ -1,0 +1,14 @@
+# Image builds only (not in the .deb): images ship without SSH host keys.
+[Unit]
+Description=OpenEdge Gate SSH host key generation
+Before=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Creates only the key types that are missing, so reboots keep the same keys.
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=ssh.service

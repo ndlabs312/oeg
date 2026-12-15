@@ -1,0 +1,3 @@
+# Added to packages.txt for the live ISO only.
+live-boot
+live-boot-initramfs-tools

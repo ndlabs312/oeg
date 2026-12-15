@@ -1,0 +1,688 @@
+{
+  "name": "dual-hub-redundancy",
+  "description": "Two hubs joined by an inter-hub mesh tunnel; each spoke dials BOTH hubs, so losing either hub leaves a path. Spokes reach each other through a hub, never directly.",
+  "expect": {
+    "tunnels": [
+      "hub1:inter-hub",
+      "hub1:spoke-a",
+      "hub1:spoke-b",
+      "hub2:inter-hub",
+      "hub2:spoke-a",
+      "hub2:spoke-b",
+      "spoke-a:to-hub1",
+      "spoke-a:to-hub2",
+      "spoke-b:to-hub1",
+      "spoke-b:to-hub2"
+    ],
+    "reach": {
+      "hub1": [
+        "hub2",
+        "spoke-a",
+        "spoke-b"
+      ],
+      "hub2": [
+        "hub1",
+        "spoke-a",
+        "spoke-b"
+      ],
+      "spoke-a": [
+        "hub1",
+        "hub2",
+        "spoke-b"
+      ],
+      "spoke-b": [
+        "hub1",
+        "hub2",
+        "spoke-a"
+      ]
+    },
+    "mechanisms": {
+      "spoke-a->spoke-b": "hub",
+      "spoke-b->spoke-a": "hub",
+      "hub1->hub2": "direct",
+      "hub2->hub1": "direct"
+    },
+    "bgp": [
+      "hub1:10.123.50.14:65014",
+      "hub1:10.123.50.20:65020",
+      "hub1:10.123.50.30:65030",
+      "hub2:10.123.50.10:65010",
+      "hub2:10.123.50.20:65020",
+      "hub2:10.123.50.30:65030",
+      "spoke-a:10.123.50.10:65010",
+      "spoke-a:10.123.50.14:65014",
+      "spoke-b:10.123.50.10:65010",
+      "spoke-b:10.123.50.14:65014"
+    ]
+  },
+  "nodes": {
+    "hub1": {
+      "system": {
+        "hostname": "oeg-hub1",
+        "timezone": "UTC"
+      },
+      "interfaces": [
+        {
+          "name": "wan1",
+          "device": "eth0",
+          "address": "10.123.50.10",
+          "prefix": 24,
+          "role": "wan"
+        },
+        {
+          "name": "lan1",
+          "device": "eth1",
+          "address": "172.27.1.1",
+          "prefix": 24,
+          "role": "lan"
+        }
+      ],
+      "routes": [
+        {
+          "dst": "0.0.0.0/0",
+          "via": "10.123.50.1",
+          "iface": "wan1"
+        }
+      ],
+      "firewall": {
+        "zones": [
+          {
+            "name": "wan",
+            "interfaces": [
+              "wan1"
+            ]
+          },
+          {
+            "name": "lan",
+            "interfaces": [
+              "lan1"
+            ]
+          }
+        ],
+        "policies": [
+          {
+            "name": "lan-to-wan",
+            "from": "lan",
+            "to": "wan",
+            "action": "accept",
+            "services": [
+              {
+                "proto": "tcp",
+                "ports": [
+                  80,
+                  443
+                ]
+              },
+              {
+                "proto": "udp",
+                "port": 53
+              },
+              {
+                "proto": "udp",
+                "port": 500
+              },
+              {
+                "proto": "udp",
+                "port": 4500
+              }
+            ]
+          },
+          {
+            "name": "peers-in",
+            "from": "wan",
+            "to": "lan",
+            "action": "accept"
+          }
+        ]
+      },
+      "vpn": {
+        "ca": {
+          "name": "oeg-lab"
+        },
+        "tunnels": [
+          {
+            "name": "spoke-a",
+            "type": "hub",
+            "local": "10.123.50.10",
+            "remote": "0.0.0.0",
+            "psk": "lab-psk-hub1-spoke-a",
+            "subnets": [
+              {
+                "local": "172.27.1.0/24",
+                "remote": "172.27.2.0/24"
+              }
+            ]
+          },
+          {
+            "name": "spoke-b",
+            "type": "hub",
+            "local": "10.123.50.10",
+            "remote": "0.0.0.0",
+            "psk": "lab-psk-hub1-spoke-b",
+            "subnets": [
+              {
+                "local": "172.27.1.0/24",
+                "remote": "172.27.3.0/24"
+              }
+            ]
+          },
+          {
+            "name": "inter-hub",
+            "type": "mesh",
+            "local": "10.123.50.10",
+            "remote": "10.123.50.14",
+            "psk": "lab-psk-inter-hub",
+            "subnets": [
+              {
+                "local": "172.27.1.0/24",
+                "remote": "172.27.4.0/24"
+              }
+            ]
+          }
+        ]
+      },
+      "routing": {
+        "bgp": {
+          "asn": 65010,
+          "router_id": "172.27.1.1",
+          "advertise": [
+            "172.27.1.0/24"
+          ],
+          "peers": [
+            {
+              "address": "10.123.50.20",
+              "asn": 65020,
+              "networks": [
+                "172.27.2.0/24"
+              ]
+            },
+            {
+              "address": "10.123.50.30",
+              "asn": 65030,
+              "networks": [
+                "172.27.3.0/24"
+              ]
+            },
+            {
+              "address": "10.123.50.14",
+              "asn": 65014,
+              "networks": [
+                "172.27.4.0/24"
+              ]
+            }
+          ]
+        }
+      },
+      "logging": {
+        "syslog": [
+          {
+            "host": "172.27.1.17",
+            "port": 514,
+            "proto": "udp"
+          }
+        ]
+      }
+    },
+    "hub2": {
+      "system": {
+        "hostname": "oeg-hub2",
+        "timezone": "UTC"
+      },
+      "interfaces": [
+        {
+          "name": "wan1",
+          "device": "eth0",
+          "address": "10.123.50.14",
+          "prefix": 24,
+          "role": "wan"
+        },
+        {
+          "name": "lan1",
+          "device": "eth1",
+          "address": "172.27.4.1",
+          "prefix": 24,
+          "role": "lan"
+        }
+      ],
+      "routes": [
+        {
+          "dst": "0.0.0.0/0",
+          "via": "10.123.50.1",
+          "iface": "wan1"
+        }
+      ],
+      "firewall": {
+        "zones": [
+          {
+            "name": "wan",
+            "interfaces": [
+              "wan1"
+            ]
+          },
+          {
+            "name": "lan",
+            "interfaces": [
+              "lan1"
+            ]
+          }
+        ],
+        "policies": [
+          {
+            "name": "lan-to-wan",
+            "from": "lan",
+            "to": "wan",
+            "action": "accept",
+            "services": [
+              {
+                "proto": "tcp",
+                "ports": [
+                  80,
+                  443
+                ]
+              },
+              {
+                "proto": "udp",
+                "port": 53
+              },
+              {
+                "proto": "udp",
+                "port": 500
+              },
+              {
+                "proto": "udp",
+                "port": 4500
+              }
+            ]
+          },
+          {
+            "name": "peers-in",
+            "from": "wan",
+            "to": "lan",
+            "action": "accept"
+          }
+        ]
+      },
+      "vpn": {
+        "ca": {
+          "name": "oeg-lab"
+        },
+        "tunnels": [
+          {
+            "name": "spoke-a",
+            "type": "hub",
+            "local": "10.123.50.14",
+            "remote": "0.0.0.0",
+            "psk": "lab-psk-hub2-spoke-a",
+            "subnets": [
+              {
+                "local": "172.27.4.0/24",
+                "remote": "172.27.2.0/24"
+              }
+            ]
+          },
+          {
+            "name": "spoke-b",
+            "type": "hub",
+            "local": "10.123.50.14",
+            "remote": "0.0.0.0",
+            "psk": "lab-psk-hub2-spoke-b",
+            "subnets": [
+              {
+                "local": "172.27.4.0/24",
+                "remote": "172.27.3.0/24"
+              }
+            ]
+          },
+          {
+            "name": "inter-hub",
+            "type": "mesh",
+            "local": "10.123.50.14",
+            "remote": "10.123.50.10",
+            "psk": "lab-psk-inter-hub",
+            "subnets": [
+              {
+                "local": "172.27.4.0/24",
+                "remote": "172.27.1.0/24"
+              }
+            ]
+          }
+        ]
+      },
+      "routing": {
+        "bgp": {
+          "asn": 65014,
+          "router_id": "172.27.4.1",
+          "advertise": [
+            "172.27.4.0/24"
+          ],
+          "peers": [
+            {
+              "address": "10.123.50.20",
+              "asn": 65020,
+              "networks": [
+                "172.27.2.0/24"
+              ]
+            },
+            {
+              "address": "10.123.50.30",
+              "asn": 65030,
+              "networks": [
+                "172.27.3.0/24"
+              ]
+            },
+            {
+              "address": "10.123.50.10",
+              "asn": 65010,
+              "networks": [
+                "172.27.1.0/24"
+              ]
+            }
+          ]
+        }
+      },
+      "logging": {
+        "syslog": [
+          {
+            "host": "172.27.1.17",
+            "port": 514,
+            "proto": "udp"
+          }
+        ]
+      }
+    },
+    "spoke-a": {
+      "system": {
+        "hostname": "oeg-spoke-a",
+        "timezone": "UTC"
+      },
+      "interfaces": [
+        {
+          "name": "wan1",
+          "device": "eth0",
+          "address": "10.123.50.20",
+          "prefix": 24,
+          "role": "wan"
+        },
+        {
+          "name": "lan1",
+          "device": "eth1",
+          "address": "172.27.2.1",
+          "prefix": 24,
+          "role": "lan"
+        }
+      ],
+      "routes": [
+        {
+          "dst": "0.0.0.0/0",
+          "via": "10.123.50.1",
+          "iface": "wan1"
+        }
+      ],
+      "firewall": {
+        "zones": [
+          {
+            "name": "wan",
+            "interfaces": [
+              "wan1"
+            ]
+          },
+          {
+            "name": "lan",
+            "interfaces": [
+              "lan1"
+            ]
+          }
+        ],
+        "policies": [
+          {
+            "name": "lan-to-wan",
+            "from": "lan",
+            "to": "wan",
+            "action": "accept",
+            "services": [
+              {
+                "proto": "tcp",
+                "ports": [
+                  80,
+                  443
+                ]
+              },
+              {
+                "proto": "udp",
+                "port": 53
+              },
+              {
+                "proto": "udp",
+                "port": 500
+              },
+              {
+                "proto": "udp",
+                "port": 4500
+              }
+            ]
+          },
+          {
+            "name": "peers-in",
+            "from": "wan",
+            "to": "lan",
+            "action": "accept"
+          }
+        ]
+      },
+      "vpn": {
+        "ca": {
+          "name": "oeg-lab"
+        },
+        "tunnels": [
+          {
+            "name": "to-hub1",
+            "type": "spoke",
+            "local": "10.123.50.20",
+            "remote": "10.123.50.10",
+            "psk": "lab-psk-hub1-spoke-a",
+            "subnets": [
+              {
+                "local": "172.27.2.0/24",
+                "remote": "0.0.0.0/0"
+              }
+            ]
+          },
+          {
+            "name": "to-hub2",
+            "type": "spoke",
+            "local": "10.123.50.20",
+            "remote": "10.123.50.14",
+            "psk": "lab-psk-hub2-spoke-a",
+            "subnets": [
+              {
+                "local": "172.27.2.0/24",
+                "remote": "0.0.0.0/0"
+              }
+            ]
+          }
+        ]
+      },
+      "routing": {
+        "bgp": {
+          "asn": 65020,
+          "router_id": "172.27.2.1",
+          "advertise": [
+            "172.27.2.0/24"
+          ],
+          "peers": [
+            {
+              "address": "10.123.50.10",
+              "asn": 65010,
+              "networks": [
+                "172.27.1.0/24"
+              ]
+            },
+            {
+              "address": "10.123.50.14",
+              "asn": 65014,
+              "networks": [
+                "172.27.4.0/24"
+              ]
+            }
+          ]
+        }
+      },
+      "logging": {
+        "syslog": [
+          {
+            "host": "172.27.1.17",
+            "port": 514,
+            "proto": "udp"
+          }
+        ]
+      }
+    },
+    "spoke-b": {
+      "system": {
+        "hostname": "oeg-spoke-b",
+        "timezone": "UTC"
+      },
+      "interfaces": [
+        {
+          "name": "wan1",
+          "device": "eth0",
+          "address": "10.123.50.30",
+          "prefix": 24,
+          "role": "wan"
+        },
+        {
+          "name": "lan1",
+          "device": "eth1",
+          "address": "172.27.3.1",
+          "prefix": 24,
+          "role": "lan"
+        }
+      ],
+      "routes": [
+        {
+          "dst": "0.0.0.0/0",
+          "via": "10.123.50.1",
+          "iface": "wan1"
+        }
+      ],
+      "firewall": {
+        "zones": [
+          {
+            "name": "wan",
+            "interfaces": [
+              "wan1"
+            ]
+          },
+          {
+            "name": "lan",
+            "interfaces": [
+              "lan1"
+            ]
+          }
+        ],
+        "policies": [
+          {
+            "name": "lan-to-wan",
+            "from": "lan",
+            "to": "wan",
+            "action": "accept",
+            "services": [
+              {
+                "proto": "tcp",
+                "ports": [
+                  80,
+                  443
+                ]
+              },
+              {
+                "proto": "udp",
+                "port": 53
+              },
+              {
+                "proto": "udp",
+                "port": 500
+              },
+              {
+                "proto": "udp",
+                "port": 4500
+              }
+            ]
+          },
+          {
+            "name": "peers-in",
+            "from": "wan",
+            "to": "lan",
+            "action": "accept"
+          }
+        ]
+      },
+      "vpn": {
+        "ca": {
+          "name": "oeg-lab"
+        },
+        "tunnels": [
+          {
+            "name": "to-hub1",
+            "type": "spoke",
+            "local": "10.123.50.30",
+            "remote": "10.123.50.10",
+            "psk": "lab-psk-hub1-spoke-b",
+            "subnets": [
+              {
+                "local": "172.27.3.0/24",
+                "remote": "0.0.0.0/0"
+              }
+            ]
+          },
+          {
+            "name": "to-hub2",
+            "type": "spoke",
+            "local": "10.123.50.30",
+            "remote": "10.123.50.14",
+            "psk": "lab-psk-hub2-spoke-b",
+            "subnets": [
+              {
+                "local": "172.27.3.0/24",
+                "remote": "0.0.0.0/0"
+              }
+            ]
+          }
+        ]
+      },
+      "routing": {
+        "bgp": {
+          "asn": 65030,
+          "router_id": "172.27.3.1",
+          "advertise": [
+            "172.27.3.0/24"
+          ],
+          "peers": [
+            {
+              "address": "10.123.50.10",
+              "asn": 65010,
+              "networks": [
+                "172.27.1.0/24"
+              ]
+            },
+            {
+              "address": "10.123.50.14",
+              "asn": 65014,
+              "networks": [
+                "172.27.4.0/24"
+              ]
+            }
+          ]
+        }
+      },
+      "logging": {
+        "syslog": [
+          {
+            "host": "172.27.1.17",
+            "port": 514,
+            "proto": "udp"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+#!/bin/sh
+# OpenEdge Gate maintainer script.
+# Idempotent: re-runs must leave /var/lib/oeg as oeg:oeg 0700 and create no
+# credentials. A token is generated only when /etc/oeg/api.token is absent.
+set -e
+
+if [ "$1" = configure ]; then
+    getent group oeg >/dev/null || addgroup --system oeg
+    id oeg >/dev/null 2>&1 || adduser --system --ingroup oeg --home /var/lib/oeg --no-create-home oeg
+
+    # State directory: owned by the service user, not readable by others.
+    install -d -o oeg -g oeg -m 0700 /var/lib/oeg
+    chown oeg:oeg /var/lib/oeg
+    chmod 0700 /var/lib/oeg
+
+    # Configuration overlay.
+    install -d -o root -g root -m 0755 /etc/oeg
+
+    # Management API token: random, oeg:oeg 0600 so the unprivileged service
+    # can read it while no other account can. Never regenerate an existing one.
+    if [ ! -e /etc/oeg/api.token ]; then
+        umask 077
+        ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' ) > /etc/oeg/api.token.tmp
+        chown oeg:oeg /etc/oeg/api.token.tmp
+        chmod 0600 /etc/oeg/api.token.tmp
+        mv /etc/oeg/api.token.tmp /etc/oeg/api.token
+        echo "oeg: generated /etc/oeg/api.token (oeg:oeg 0600)"
+    fi
+    chown oeg:oeg /etc/oeg/api.token
+    chmod 0600 /etc/oeg/api.token
+
+    # Systemd units changed: reload, and enable on first install only. Starting
+    # the API is the operator's decision (a token may not be distributed yet).
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl daemon-reload || true
+        if [ -z "${2:-}" ]; then
+            systemctl enable oeg-configd.service oeg-firstboot.service oeg-netd.service oeg-deploy.service >/dev/null 2>&1 || true
+        fi
+    fi
+fi
+
+exit 0

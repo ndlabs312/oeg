@@ -1,0 +1,49 @@
+{
+  "system": {"hostname": "oeg-hub", "timezone": "UTC"},
+  "interfaces": [
+    {"name": "wan1", "device": "eth0", "address": "10.123.50.10", "prefix": 24, "role": "wan", "wan": true},
+    {"name": "lan1", "device": "eth1", "address": "172.27.1.1", "prefix": 24, "role": "lan"},
+    {"name": "spokes", "device": "eth2", "address": "192.0.2.1", "prefix": 24, "role": "dmz"}
+  ],
+  "routes": [
+    {"dst": "0.0.0.0/0", "via": "10.123.50.1", "iface": "wan1"}
+  ],
+  "firewall": {
+    "zones": [
+      {"name": "wan", "interfaces": ["wan1"]},
+      {"name": "lan", "interfaces": ["lan1"]},
+      {"name": "vpn", "interfaces": ["spokes"]}
+    ],
+    "policies": [
+      {"name": "lan-to-wan", "from": "lan", "to": "wan", "action": "accept",
+       "services": [{"proto": "tcp", "ports": [80, 443]}, {"proto": "udp", "port": 53}]},
+      {"name": "spokes-to-lan", "from": "vpn", "to": "lan", "action": "accept"},
+      {"name": "lan-to-spokes", "from": "lan", "to": "vpn", "action": "accept"}
+    ]
+  },
+  "vpn": {
+    "ca": {"name": "oeg-lab"},
+    "tunnels": [
+      {"name": "spoke-a", "type": "hub", "local": "10.123.50.10", "remote": "0.0.0.0",
+       "psk": "lab-psk-a",
+       "subnets": [{"local": "172.27.1.0/24", "remote": "172.27.2.0/24"}]},
+      {"name": "spoke-b", "type": "hub", "local": "10.123.50.10", "remote": "0.0.0.0",
+       "psk": "lab-psk-b",
+       "subnets": [{"local": "172.27.1.0/24", "remote": "172.27.3.0/24"}]}
+    ]
+  },
+  "routing": {
+    "bgp": {
+      "asn": 65010,
+      "router_id": "172.27.1.1",
+      "advertise": ["172.27.1.0/24"],
+      "peers": [
+        {"address": "10.123.50.2", "asn": 65020, "networks": ["172.27.2.0/24"]}
+      ]
+    }
+  },
+  "logging": {
+    "syslog": [{"host": "172.27.1.17", "port": 514, "proto": "udp"}],
+    "flows": {"collector": "172.27.1.17", "port": 2055, "proto": "udp"}
+  }
+}

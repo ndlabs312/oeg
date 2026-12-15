@@ -1,0 +1,37 @@
+# Package list for the OpenEdge Gate guest image (Debian amd64).
+# Selected by --snapshot at build time; without one the archive is UNPINNED.
+# Keep alphabetically sorted within each group.
+
+# Kernel and boot (BIOS/MBR: grub-pc)
+linux-image-amd64
+grub-pc
+
+# Base init and Python
+systemd-sysv
+systemd-timesyncd
+python3
+python3-yaml
+ca-certificates
+
+# Access
+openssh-server
+sudo
+
+# Packet filtering and addressing
+nftables
+iproute2
+iputils-ping
+traceroute
+conntrack
+dnsutils
+tcpdump
+
+# Routing daemon (BGP/OSPF/static)
+frr
+
+# IPsec (charon under systemd)
+charon-systemd
+strongswan-swanctl
+
+# DHCP client for WAN interfaces
+isc-dhcp-client

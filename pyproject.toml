@@ -1,0 +1,6 @@
+[project]
+name = "oeg"
+version = "0.1.0"
+description = "OpenEdge Gate — clean-room edge gateway firmware"
+requires-python = ">=3.10"
+dependencies = []

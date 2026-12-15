@@ -1,0 +1,6 @@
+oeg/*.py usr/lib/python3/dist-packages/oeg/
+ui/* usr/share/oeg/ui/
+image/overlay/etc/systemd/system/* usr/lib/systemd/system/
+image/overlay/etc/ssh/sshd_config.d/* etc/ssh/sshd_config.d/
+image/overlay/etc/sysctl.d/* etc/sysctl.d/
+image/overlay/usr/lib/oeg/* usr/lib/oeg/

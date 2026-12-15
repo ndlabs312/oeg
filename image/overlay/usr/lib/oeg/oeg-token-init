@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+install -d -m 0755 /etc/oeg
+if [ ! -e /etc/oeg/api.token ]; then
+    umask 077
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/oeg/api.token.tmp
+    chown oeg:oeg /etc/oeg/api.token.tmp
+    chmod 0600 /etc/oeg/api.token.tmp
+    mv /etc/oeg/api.token.tmp /etc/oeg/api.token
+fi

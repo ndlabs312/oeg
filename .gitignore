@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OpenEdge Gate build artifacts and lab credentials (do NOT commit)
+image/build*/
+image/*/oeg_lab_key
+image/*/oeg_lab_key.pub
+image/*/CREDENTIALS.txt
+*.qcow2
+*.tar
+*.iso
+
+# Editor/OS
+.DS_Store
+*.swp

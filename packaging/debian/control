@@ -1,0 +1,20 @@
+Source: oeg
+Section: admin
+Priority: optional
+Maintainer: OpenEdge Gate contributors <root@localhost>
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://example.invalid/oeg
+
+Package: oeg
+Architecture: all
+Version: 0.1.0
+Depends: python3 (>= 3.10), systemd, adduser, nftables, iproute2
+Recommends: frr, charon-systemd
+Description: OpenEdge Gate lab gateway management components
+ Declarative configuration store, renderers for nftables, FRR and strongSwan,
+ a loopback JSON management API and a static web UI.
+ .
+ The package creates an unprivileged oeg system user, a 0700 state directory
+ and, on first install, a random API token readable only by root and the oeg
+ group. No default credentials and no remote management listener are enabled.

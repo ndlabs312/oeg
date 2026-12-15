@@ -1,0 +1,35 @@
+[Unit]
+Description=OpenEdge Gate first boot seed
+Documentation=file:///usr/share/doc/oeg/README.md
+# Ordered after the API so the seed's commit is visible to it; the API reads the
+# store on every request, so a later commit needs no restart.
+After=oeg-configd.service
+Wants=oeg-configd.service
+ConditionPathExists=/etc/oeg/seed.json
+ConditionPathExists=!/var/lib/oeg/firstboot-complete
+# Refuse to re-seed a gateway that already has a committed revision.
+ConditionPathExists=!/var/lib/oeg/current
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=oeg
+Group=oeg
+ExecStart=/usr/bin/python3 -m oeg.firstboot --seed /etc/oeg/seed.json --state /var/lib/oeg
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/oeg
+
+[Install]
+WantedBy=multi-user.target

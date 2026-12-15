@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenEdge Gate</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview"><span class="brand-mark" aria-hidden="true">↔</span><span>OpenEdge Gate<small>Gateway console</small></span></a>
+    <nav aria-label="Gateway">
+      <a href="#overview" aria-current="page"><span aria-hidden="true">◫</span> Overview</a>
+      <a href="#configuration"><span aria-hidden="true">⌘</span> Configuration</a>
+      <a href="#activity"><span aria-hidden="true">◷</span> Activity</a>
+    </nav>
+    <div class="sidebar-status"><span id="connection-dot"></span><span id="connection">Disconnected</span></div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div><span class="location">Gateway</span><span class="separator">/</span><strong id="breadcrumb">Overview</strong></div>
+      <form id="auth" class="auth">
+        <label class="sr-only" for="token">API token</label>
+        <input id="token" type="password" placeholder="API token" autocomplete="off" required>
+        <button class="primary" type="submit" id="connect">Connect</button>
+      </form>
+    </header>
+    <div class="content">
+      <div id="status" role="status" hidden></div>
+      <section id="overview" class="view" aria-labelledby="overview-title">
+        <header class="view-heading">
+          <div><h1 id="overview-title">Gateway overview</h1><p id="hostname">Connect to load the committed gateway configuration.</p></div>
+          <button type="button" data-refresh disabled>Refresh</button>
+        </header>
+        <div class="metrics">
+          <article><span>Active revision</span><strong id="revision">—</strong></article>
+          <article><span>Configured interfaces</span><strong id="interface-count">—</strong></article>
+          <article><span>Configured routes</span><strong id="route-count">—</strong></article>
+        </div>
+        <article class="panel">
+          <div class="panel-heading"><h2>Interfaces</h2></div>
+          <div class="table-wrap"><table><thead><tr><th>Name</th><th>Device</th><th>Role</th><th>Address</th></tr></thead><tbody id="interfaces"><tr><td colspan="4">Connect to view interfaces.</td></tr></tbody></table></div>
+        </article>
+        <article class="panel">
+          <div class="panel-heading"><h2>Routes</h2></div>
+          <div class="table-wrap"><table><thead><tr><th>Destination</th><th>Next hop</th><th>Interface</th></tr></thead><tbody id="routes"><tr><td colspan="3">Connect to view routes.</td></tr></tbody></table></div>
+        </article>
+      </section>
+
+      <section id="configuration" class="view" aria-labelledby="config-title" hidden>
+        <header class="view-heading"><div><h1 id="config-title">Configuration</h1><p>Edit the JSON, validate and stage it, then commit the candidate.</p></div><button type="button" data-refresh disabled>Refresh</button></header>
+        <div class="config-layout">
+          <article class="panel editor">
+            <div class="panel-heading"><label for="config">Configuration JSON</label><span id="editor-state" class="badge">Disconnected</span></div>
+            <textarea id="config" spellcheck="false" autocomplete="off" aria-label="Configuration JSON" disabled></textarea>
+            <div class="actions">
+              <label class="file-button">Import JSON <input id="file" type="file" accept=".json,application/json" disabled></label>
+              <button id="load-active" disabled>Load active</button>
+              <button class="primary" id="stage" disabled>Validate and stage</button>
+            </div>
+          </article>
+          <div class="config-side">
+            <article class="panel settings">
+              <h2>Candidate</h2>
+              <p id="candidate-state">Connect to check for a staged candidate.</p>
+              <label for="note">Commit note <small>Optional</small></label>
+              <input id="note" type="text" disabled>
+              <button class="primary" id="commit" disabled>Commit candidate</button>
+            </article>
+            <article class="panel settings">
+              <h2>Roll back</h2>
+              <p>Restore a saved configuration revision.</p>
+              <label for="target">Revision <small>Optional</small></label>
+              <input id="target" type="number" min="1" step="1" placeholder="Previous revision" disabled>
+              <button class="danger" id="rollback" disabled>Roll back</button>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="activity" class="view" aria-labelledby="activity-title" hidden>
+        <header class="view-heading"><div><h1 id="activity-title">Activity</h1><p>Configuration changes recorded by the gateway.</p></div><button type="button" data-refresh disabled>Refresh</button></header>
+        <article class="panel"><div class="table-wrap"><table><thead><tr><th>Time</th><th>Action</th><th>Revision</th><th>Details</th></tr></thead><tbody id="journal"><tr><td colspan="4">Connect to view activity.</td></tr></tbody></table></div></article>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

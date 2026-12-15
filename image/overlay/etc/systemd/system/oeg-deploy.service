@@ -1,0 +1,28 @@
+[Unit]
+Description=OpenEdge Gate policy deploy (hostname, firewall, routing, VPN)
+Documentation=file:///usr/share/doc/oeg/README.md
+# Runs as root: it owns the live state the unprivileged daemons cannot touch --
+# the system hostname, the nftables ruleset, FRR's config/daemons, and the
+# charon (swanctl) connections. netd (CAP_NET_ADMIN only) still owns layer 3.
+Wants=oeg-netd.service
+After=oeg-firstboot.service oeg-netd.service
+# Order after the policy daemons when present so a reload/load lands on a live
+# service; harmless if FRR or strongSwan is not installed. Layer 3 (addresses)
+# is not required: nft load, FRR config install and swanctl --load-all all
+# operate on config, not live links, so network-online.target is not pulled in.
+After=frr.service strongswan.service
+ConditionPathExists=/var/lib/oeg/current
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/oeg/oeg-deploy --apply --state /var/lib/oeg
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=120
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
