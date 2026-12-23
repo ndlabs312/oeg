@@ -1,0 +1,50 @@
+{
+  "system": {"hostname": "oeg-edge", "timezone": "UTC", "ntp": ["1.1.1.1", "time.google.com"]},
+  "interfaces": [
+    {"name": "wan1", "device": "eth0", "address": "203.0.113.2", "prefix": 24, "role": "wan"},
+    {"name": "lan1", "device": "eth1", "address": "192.168.10.1", "prefix": 24, "role": "lan"}
+  ],
+  "routes": [{"dst": "0.0.0.0/0", "via": "203.0.113.1", "iface": "wan1"}],
+  "firewall": {
+    "zones": [
+      {"name": "wan", "interfaces": ["wan1"]},
+      {"name": "lan", "interfaces": ["lan1"]}
+    ],
+    "policies": [
+      {"name": "lan-to-wan", "from": "lan", "to": "wan", "action": "accept",
+       "services": [{"proto": "tcp", "ports": [80, 443]}, {"proto": "udp", "port": 53}]}
+    ],
+    "nat": [{"from": "lan", "to": "wan", "action": "masquerade"}]
+  },
+  "vpn": {
+    "ca": {
+      "name": "oeg-lab",
+      "cert": "/etc/oeg/pki/oeg-ca.crt",
+      "node_cert": "/etc/oeg/pki/node.crt",
+      "node_key": "/etc/oeg/pki/node.key"
+    },
+    "tunnels": [
+      {"name": "to-peer", "type": "mesh", "local": "203.0.113.2", "remote": "203.0.113.3",
+       "subnets": [{"local": "192.168.10.0/24", "remote": "192.168.20.0/24"}]}
+    ]
+  },
+  "routing": {
+    "ospf": {"areas": [{"id": "0.0.0.0", "networks": ["192.168.10.0/24"]}]},
+    "bfd": {"peers": [{"address": "203.0.113.1"}]}
+  },
+  "ha": {
+    "vrrp": [
+      {"interface": "lan1", "vrid": 10, "priority": 100, "virtual_address": "192.168.10.1"},
+      {"interface": "wan1", "vrid": 20, "priority": 100, "virtual_address": "203.0.113.10"}
+    ]
+  },
+  "link_monitor": [
+    {"name": "wan-uptime", "interface": "wan1", "target": "8.8.8.8",
+     "proto": "icmp", "loss_threshold": 10, "action": "drop"}
+  ],
+  "diagnostics": {
+    "capture": {"max_files": 10, "max_bytes": 10485760},
+    "tftp": {"root": "/srv/tftp"}
+  },
+  "logging": {"syslog": [{"host": "172.27.1.17", "port": 514, "proto": "udp"}]}
+}

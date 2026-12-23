@@ -62,7 +62,7 @@ check 'configd runs as oeg' grep -qx 'User=oeg' "$sysdir/oeg-configd.service"
 check 'configd restricts write paths' grep -q 'ReadWritePaths=/var/lib/oeg' "$sysdir/oeg-configd.service"
 check 'firstboot is oneshot + RemainAfterExit' \
   bash -c "grep -qx 'Type=oneshot' '$sysdir/oeg-firstboot.service' && grep -qx 'RemainAfterExit=yes' '$sysdir/oeg-firstboot.service'"
-check 'firstboot runs after configd' grep -qx 'After=oeg-configd.service' "$sysdir/oeg-firstboot.service"
+check 'firstboot runs before configd' grep -qx 'Before=oeg-configd.service' "$sysdir/oeg-firstboot.service"
 check 'firstboot skips when complete' \
   grep -qx 'ConditionPathExists=!/var/lib/oeg/firstboot-complete' "$sysdir/oeg-firstboot.service"
 check 'netd has CAP_NET_ADMIN' grep -qx 'CapabilityBoundingSet=CAP_NET_ADMIN' "$sysdir/oeg-netd.service"

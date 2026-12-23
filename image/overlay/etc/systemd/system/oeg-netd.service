@@ -2,7 +2,7 @@
 Description=OpenEdge Gate static interface and route setup
 Documentation=file:///usr/share/doc/oeg/README.md
 Wants=oeg-firstboot.service
-After=oeg-firstboot.service network-pre.target
+After=systemd-tmpfiles-setup.service oeg-firstboot.service network-pre.target
 ConditionPathExists=/var/lib/oeg/current
 # Commit applies netcfg.ip_commands immediately; this unit re-asserts the
 # declared state at boot for whatever the guest's links looked like before.

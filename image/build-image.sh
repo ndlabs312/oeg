@@ -60,7 +60,7 @@ fi
 base=$(cd "$(dirname "$0")/.." && pwd)
 mapfile -t packages < <(sed '/^[[:space:]]*\(#\|$\)/d' "$base/image/packages.txt")
 include=$(IFS=,; echo "${packages[*]}")
-units=(oeg-configd.service oeg-firstboot.service oeg-netd.service oeg-deploy.service oeg-hostkeys.service)
+units=(oeg-configd.service oeg-firstboot.service oeg-netd.service oeg-deploy.service oeg-runtime-apply.service oeg-hostkeys.service)
 
 if [[ $action == plan ]]; then
   printf 'OpenEdge Gate image plan\n'

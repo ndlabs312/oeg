@@ -1,0 +1,35 @@
+[Unit]
+Description=OpenEdge Gate privileged runtime apply worker
+Documentation=file:///usr/share/doc/oeg/README.md
+Wants=oeg-netd.service oeg-deploy.service
+After=systemd-tmpfiles-setup.service network.target oeg-netd.service oeg-deploy.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=oeg
+ExecStart=/usr/bin/python3 -m oeg.runtime_worker \
+    --socket /run/oeg-runtime/apply.sock --state /var/lib/oeg \
+    --runtime-dir /run/oeg-runtime
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_NET_ADMIN CAP_SYS_ADMIN
+ReadWritePaths=/etc/oeg /etc/hosts /etc/hostname
+ReadWritePaths=-/etc/frr -/etc/swanctl -/etc/dnsmasq.d -/etc/keepalived
+ReadWritePaths=-/etc/snmp -/etc/hsflowd.conf -/etc/chrony
+ReadOnlyPaths=/var/lib/oeg /etc/oeg-certs /run/oeg-runtime/apply.lock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

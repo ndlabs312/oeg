@@ -1,0 +1,34 @@
+[Unit]
+Description=OpenEdge Gate captive portal service
+Documentation=file:///usr/share/doc/oeg/README.md
+After=oeg-configd.service network.target
+Wants=oeg-configd.service
+ConditionPathExists=/var/lib/oeg/current
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=oeg
+Group=oeg
+ExecStart=/usr/bin/python3 -m oeg.portal_service --listen 127.0.0.1 \
+    --port 8081 --state /var/lib/oeg
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ReadWritePaths=/var/lib/oeg
+
+[Install]
+WantedBy=multi-user.target

@@ -5,7 +5,7 @@ Documentation=file:///usr/share/doc/oeg/README.md
 # the system hostname, the nftables ruleset, FRR's config/daemons, and the
 # charon (swanctl) connections. netd (CAP_NET_ADMIN only) still owns layer 3.
 Wants=oeg-netd.service
-After=oeg-firstboot.service oeg-netd.service
+After=systemd-tmpfiles-setup.service oeg-firstboot.service oeg-netd.service
 # Order after the policy daemons when present so a reload/load lands on a live
 # service; harmless if FRR or strongSwan is not installed. Layer 3 (addresses)
 # is not required: nft load, FRR config install and swanctl --load-all all

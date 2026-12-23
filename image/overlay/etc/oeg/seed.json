@@ -19,7 +19,8 @@
         "policies": [
           {"name": "lan-to-wan", "from": "lan", "to": "wan", "action": "accept",
            "services": [{"proto": "tcp", "ports": [80, 443]}, {"proto": "udp", "port": 53}, {"proto": "icmp"}]}
-        ]
+        ],
+        "nat": [{"from": "lan", "to": "wan", "action": "masquerade"}]
       },
       "vpn": {},
       "routing": {},

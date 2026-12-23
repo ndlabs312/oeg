@@ -34,10 +34,24 @@ class StoreError(RuntimeError):
     pass
 
 
+def _persistable(doc: dict) -> dict:
+    """A copy safe to serialize. schema.validate annotates its input with
+    ``_warnings``; that annotation is not configuration and must not land in
+    the candidate or a revision. The copy leaves the caller's object — and so
+    the apply callback, which receives the validated document — untouched.
+    """
+    return {key: value for key, value in doc.items() if key != "_warnings"}
+
+
 class Store:
-    def __init__(self, root: Path, apply=None, clock=time.time):
+    def __init__(self, root: Path, apply=None, clock=time.time, runtime_apply=None):
         self.root = Path(root)
         self.apply = apply
+        # Optional runtime apply callback. It receives (document, revision,
+        # previous_revision) while the store lock is held. A privileged worker
+        # must use these revision IDs directly and must not reacquire this lock.
+        self.runtime_apply = runtime_apply
+        self.last_runtime_result = None
         self.clock = clock
         self.committed = self.root / "committed"
         self.committed.mkdir(parents=True, exist_ok=True)
@@ -89,6 +103,7 @@ class Store:
         with self._lock(exclusive=True):
             tmp = self.current_path.with_suffix(".tmp")
             tmp.write_text(f"{rev}\n")
+            tmp.chmod(0o600)
             os.replace(tmp, self.current_path)
 
     def load(self, rev: int | None = None) -> dict:
@@ -103,7 +118,8 @@ class Store:
         schema.validate(doc)  # fail fast, before anything is written
         with self._lock(exclusive=True):
             tmp = self.candidate_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            tmp.write_text(json.dumps(_persistable(doc), indent=2, sort_keys=True) + "\n")
+            tmp.chmod(0o600)
             os.replace(tmp, self.candidate_path)
 
     def candidate(self) -> dict | None:
@@ -135,15 +151,20 @@ class Store:
         next_rev = (revs[-1] + 1) if revs else 1
         dest = self.revision_path(next_rev)
         temp_revision = dest.with_suffix(".tmp")
-        temp_revision.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        temp_revision.write_text(json.dumps(_persistable(doc), indent=2, sort_keys=True) + "\n")
+        temp_revision.chmod(0o600)
         os.replace(temp_revision, dest)
         previous = self.current()
         self.set_current(next_rev)
 
         outcome = "committed"
-        if self.apply is not None:
+        self.last_runtime_result = None
+        if self.apply is not None or self.runtime_apply is not None:
             try:
-                self.apply(doc, next_rev)
+                if self.apply is not None:
+                    self.apply(doc, next_rev)
+                if self.runtime_apply is not None:
+                    self.last_runtime_result = self.runtime_apply(doc, next_rev, previous)
             except Exception as exc:  # roll back pointer, keep the revision file
                 if previous is not None:
                     self.set_current(previous)
@@ -180,8 +201,15 @@ class Store:
         if target not in revs:
             raise StoreError(f"unknown revision {target}")
         doc = json.loads(self.revision_path(target).read_text())
-        if self.apply is not None:
-            self.apply(doc, target)
+        previous = self.current()
+        self.last_runtime_result = None
+        try:
+            if self.apply is not None:
+                self.apply(doc, target)
+            if self.runtime_apply is not None:
+                self.last_runtime_result = self.runtime_apply(doc, target, previous)
+        except Exception as exc:
+            raise StoreError(f"rollback to revision {target} failed; active revision remains {previous}: {exc}") from exc
         self.set_current(target)
         self._journal("rollback", target, "", "")
         return target

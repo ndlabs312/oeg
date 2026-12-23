@@ -7,11 +7,13 @@ are separate integration steps.
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 from . import netcfg, schema
+from .runtime_lock import runtime_lock
 from .store import Store, StoreError
 
 
@@ -24,6 +26,17 @@ def main(argv=None):
     parser.set_defaults(apply=False)
     args = parser.parse_args(argv)
 
+    try:
+        if args.apply and os.environ.get("OEG_RUNTIME_LOCK_HELD") != "1":
+            with runtime_lock():
+                return _run(args)
+        return _run(args)
+    except (OSError, RuntimeError) as exc:
+        print(f"oeg-netd: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run(args):
     try:
         if not (args.state / "current").is_file():
             raise StoreError("no committed revision")

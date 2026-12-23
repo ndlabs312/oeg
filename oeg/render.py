@@ -57,20 +57,25 @@ def nftables(doc: dict) -> str:
     lines.append("")
     lines.append("  chain input {")
     lines.append("    type filter hook input priority filter; policy drop;")
-    lines.append("    iifname \"lo\" accept")
-    lines.append("    ct state established,related accept")
-    lines.append("    ip protocol icmp accept")
-    lines.append("    ip6 nexthdr icmpv6 accept")
+    lines.append("    iifname \"lo\" counter accept")
+    lines.append("    ct state established,related counter accept")
+    lines.append("    ip protocol icmp counter accept")
+    lines.append("    ip6 nexthdr icmpv6 counter accept")
     # SSH is a management service, not a forwarded service. Keep it reachable
     # from the inside zone while the default input policy protects the host and
     # WAN-facing address. The API remains loopback-only by design.
     if "lan" in zone_names:
-        lines.append("    iifname @zone_lan tcp dport 22 accept")
+        lines.append("    iifname @zone_lan counter tcp dport 22 accept")
+        if ((doc.get("dhcp") or {}).get("scopes") or doc.get("dns")):
+            lines.append("    iifname @zone_lan counter udp dport { 53, 67, 547 } accept")
+            lines.append("    iifname @zone_lan counter tcp dport 53 accept")
+        if (doc.get("diagnostics") or {}).get("tftp"):
+            lines.append("    iifname @zone_lan counter udp dport 69 accept")
     lines.append("  }")
     lines.append("")
     lines.append("  chain forward {")
     lines.append("    type filter hook forward priority filter; policy drop;")
-    lines.append("    ct state established,related accept")
+    lines.append("    ct state established,related counter accept")
     for pol in (doc.get("firewall") or {}).get("policies") or []:
         src = f"zone_{pol['from'].replace('-', '_')}"
         dst = f"zone_{pol['to'].replace('-', '_')}"
@@ -79,7 +84,7 @@ def nftables(doc: dict) -> str:
         if not services or pol["action"] != "accept":
             verb = {"accept": "accept", "drop": "drop", "reject": "reject"}[pol["action"]]
             lines.append(f"    # {pol['name']}")
-            lines.append(f"    {base} {verb}")
+            lines.append(f"    {base} counter {verb}")
             continue
         lines.append(f"    # {pol['name']}")
         for svc in services:
@@ -102,8 +107,10 @@ def nftables(doc: dict) -> str:
                     network = ipaddress.ip_network(svc[key], strict=False)
                     family = "ip" if network.version == 4 else "ip6"
                     parts.append(f"{family} {direction} {network}")
+            parts.insert(1, "counter")
             parts.append("accept")
             lines.append("    " + " ".join(parts))
+    lines.append("    counter drop")
     lines.append("  }")
     lines.append("")
     lines.append("  chain output {")
@@ -129,10 +136,152 @@ def nftables(doc: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _dnsmasq_lease(value) -> str:
+    return str(value) if value is not None else "12h"
+
+
+def dnsmasq(doc: dict) -> str | None:
+    """Render the shared dnsmasq configuration for DHCP, RA, and DNS.
+
+    DHCP scopes use a tag per OEG scope so router/DNS options do not leak
+    between scopes. ``interface=`` always contains the Linux device from the
+    interface map, never the logical OEG interface name. IPv6 scopes use
+    dnsmasq's constructor-based router advertisements and RDNSS; they do not
+    receive an IPv4 ``option:router`` setting.
+    """
+    dhcp = doc.get("dhcp")
+    dns = doc.get("dns")
+    tftp = (doc.get("diagnostics") or {}).get("tftp")
+    if dhcp is None and dns is None and not tftp:
+        return None
+    if not isinstance(dhcp, dict):
+        dhcp = {}
+    if not isinstance(dns, dict):
+        dns = {}
+
+    lines = [
+        "# Emitted by oeg; do not edit. Managed by oeg-deploy.",
+        "domain-needed",
+        "bogus-priv",
+    ]
+    devices = {iface["name"]: iface["device"] for iface in doc.get("interfaces") or []}
+    bound_devices = []
+    scopes = dhcp.get("scopes") or []
+    seen_interfaces: dict[str, int] = {}
+    has_ipv6 = False
+    for scope in scopes:
+        interface = scope["interface"]
+        device = devices.get(interface, interface)
+        if device not in bound_devices:
+            bound_devices.append(device)
+        seen_interfaces[interface] = seen_interfaces.get(interface, 0) + 1
+        ordinal = seen_interfaces[interface]
+        tag = interface if ordinal == 1 else f"{interface}-{ordinal}"
+        start, end = scope["range"]
+        start_ip = ipaddress.ip_address(start)
+        if start_ip.version == 6:
+            has_ipv6 = True
+            lines.append(f"dhcp-range=tag:{tag},::,constructor:{device},ra-stateless")
+        else:
+            lines.append(
+                f"dhcp-range=tag:{tag},{start},{end},{_dnsmasq_lease(scope.get('lease'))}"
+            )
+            if scope.get("gateway") is not None:
+                lines.append(f"dhcp-option=tag:{tag},option:router,{scope['gateway']}")
+        for server in scope.get("dns") or []:
+            option = "option6:dns-server" if start_ip.version == 6 else "option:dns-server"
+            lines.append(f"dhcp-option=tag:{tag},{option},{server}")
+        for reservation in scope.get("reservations") or []:
+            lines.append(f"dhcp-host={reservation['mac']},{reservation['address']}")
+        if scope.get("domain"):
+            lines.append(f"dhcp-option=tag:{tag},option:domain-name,{scope['domain']}")
+
+    if has_ipv6:
+        lines.append("enable-ra")
+
+    for forwarder in dns.get("forwarders") or []:
+        lines.append(f"server={forwarder}")
+    local_domain = dns.get("local_domain")
+    if local_domain:
+        lines.append(f"domain={local_domain}")
+        lines.append(f"local=/{local_domain}/")
+    for record in dns.get("records") or []:
+        name = record["name"]
+        qualified = f"{name}.{local_domain}" if local_domain else name
+        if record["type"] in ("A", "AAAA"):
+            lines.append(f"address=/{qualified}/{record['value']}")
+        else:
+            lines.append(f"cname={qualified},{record['value']}")
+
+    for device in bound_devices:
+        lines.append(f"interface={device}")
+
+    if tftp:
+        tftp_root = tftp.get("root", "/srv/tftp")
+        lines.append("enable-tftp")
+        lines.append(f"tftp-root={tftp_root}")
+    return "\n".join(lines) + "\n"
+
+
+def snmp(doc: dict) -> str | None:
+    """Render an snmpd.conf fragment with manager source restrictions."""
+    config = (doc.get("monitoring") or {}).get("snmp")
+    if not config:
+        return None
+    lines = ["# Emitted by oeg; do not edit. Managed by oeg-deploy."]
+    managers = config.get("managers") or []
+    if managers:
+        for manager in managers:
+            lines.append(f"rocommunity {config['community']} {manager}")
+    else:
+        lines.append(f"rocommunity {config['community']}")
+    if config.get("location"):
+        lines.append(f"syslocation {config['location']}")
+    return "\n".join(lines) + "\n"
+
+
+def sflow(doc: dict) -> str | None:
+    """Render the documented hsflowd configuration format.
+
+    OEG uses hsflowd as the host sFlow agent; the collector and sampling
+    values are intentionally kept to the small Tier 1 schema surface.
+    """
+    config = (doc.get("monitoring") or {}).get("sflow")
+    if not config:
+        return None
+    lines = [
+        "# Emitted by oeg; do not edit. Managed by oeg-deploy.",
+        "sflow {",
+        f"  sampling = {config.get('sampling', 1024)}",
+        "  polling = 30",
+        "  collector {",
+        f"    ip = {config['collector']}",
+        f"    udpport = {config.get('port', 6343)}",
+        "  }",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def chrony(doc: dict) -> str | None:
+    """Render chrony sources from ``system.ntp``."""
+    servers = (doc.get("system") or {}).get("ntp")
+    if not servers:
+        return None
+    lines = ["# Emitted by oeg; do not edit. Managed by oeg-deploy."]
+    lines.extend(f"server {server} iburst" for server in servers)
+    lines.append("driftfile /var/lib/chrony/drift")
+    return "\n".join(lines) + "\n"
+
+
 def frr(doc: dict) -> str | None:
-    """Render BGP config for FRR, or None when BGP is not configured."""
-    bgp = (doc.get("routing") or {}).get("bgp")
-    if not bgp:
+    """Render FRR config for the configured routing protocols, or None when no
+    routing protocol (BGP/OSPF/BFD) is configured."""
+    routing = doc.get("routing") or {}
+    bgp = routing.get("bgp")
+    ospf = routing.get("ospf")
+    bfd = routing.get("bfd")
+    if not bgp and not ospf and not bfd:
         return None
     lines = [
         "frr defaults traditional",
@@ -140,26 +289,66 @@ def frr(doc: dict) -> str | None:
         "service integrated-vtysh-config",
         "!",
     ]
-    router_id = bgp.get("router_id")
-    lines.append(f"router bgp {bgp['asn']}")
-    if router_id:
-        lines.append(f" bgp router-id {router_id}")
-    for peer in bgp.get("peers") or []:
-        lines.append(f" neighbor {peer['address']} remote-as {peer['asn']}")
-        lines.append(f" neighbor {peer['address']} description lab-peer-as{peer['asn']}")
-        for net in peer.get("networks") or []:
-            lines.append(f" neighbor {peer['address']} prefix-list PFX-{peer['asn']} in")
-    if bgp.get("advertise") or any(p.get("networks") for p in bgp.get("peers") or []):
-        lines.append(" address-family ipv4 unicast")
-        for net in bgp.get("advertise") or []:
-            lines.append(f"  network {_norm(net)}")
-        lines.append(" exit-address-family")
-    for peer in bgp.get("peers") or []:
-        if peer.get("networks"):
-            lines.append(f"ip prefix-list PFX-{peer['asn']} permit {_norm(peer['networks'][0])} le 32")
-            for extra in peer["networks"][1:]:
-                lines.append(f"ip prefix-list PFX-{peer['asn']} permit {_norm(extra)} le 32")
+    if bgp:
+        router_id = bgp.get("router_id")
+        lines.append(f"router bgp {bgp['asn']}")
+        if router_id:
+            lines.append(f" bgp router-id {router_id}")
+        for peer in bgp.get("peers") or []:
+            lines.append(f" neighbor {peer['address']} remote-as {peer['asn']}")
+            lines.append(f" neighbor {peer['address']} description lab-peer-as{peer['asn']}")
+            for net in peer.get("networks") or []:
+                lines.append(f" neighbor {peer['address']} prefix-list PFX-{peer['asn']} in")
+        if bgp.get("advertise") or any(p.get("networks") for p in bgp.get("peers") or []):
+            lines.append(" address-family ipv4 unicast")
+            for net in bgp.get("advertise") or []:
+                lines.append(f"  network {_norm(net)}")
+            lines.append(" exit-address-family")
+        for peer in bgp.get("peers") or []:
+            if peer.get("networks"):
+                lines.append(f"ip prefix-list PFX-{peer['asn']} permit {_norm(peer['networks'][0])} le 32")
+                for extra in peer["networks"][1:]:
+                    lines.append(f"ip prefix-list PFX-{peer['asn']} permit {_norm(extra)} le 32")
+    if ospf:
+        lines.append("router ospf")
+        for area in ospf.get("areas") or []:
+            for net in area.get("networks") or []:
+                lines.append(f" network {_norm(net)} area {area['id']}")
+        lines.append("!")
+    if bfd:
+        lines.append("bfd")
+        for peer in bfd.get("peers") or []:
+            lines.append(f" peer {peer['address']}")
+        lines.append("!")
     lines.append("!")
+    return "\n".join(lines) + "\n"
+
+
+def keepalived(doc: dict) -> str | None:
+    """Render keepalived.conf for the configured VRRP instances, or None when no
+    ``ha.vrrp`` is configured."""
+    vrrp = (doc.get("ha") or {}).get("vrrp")
+    if not vrrp:
+        return None
+    devices = {iface["name"]: iface["device"] for iface in doc.get("interfaces") or []}
+    lines = [
+        "# Emitted by oeg; do not edit. Managed by oeg-deploy.",
+    ]
+    for inst in vrrp:
+        lines.append(f"vrrp_instance {inst['interface']} {{")
+        lines.append(f"  state MASTER")
+        lines.append(f"  interface {devices[inst['interface']]}")
+        lines.append(f"  virtual_router_id {inst['vrid']}")
+        lines.append(f"  priority {inst['priority']}")
+        lines.append("  advert_int 1")
+        lines.append("  authentication {")
+        lines.append("    auth_type PASS")
+        lines.append('    auth_pass oeg-vrrp')
+        lines.append("  }")
+        lines.append(f"  virtual_ipaddress {{")
+        lines.append(f"    {inst['virtual_address']}")
+        lines.append("  }")
+        lines.append("}")
     return "\n".join(lines) + "\n"
 
 
@@ -170,8 +359,15 @@ def strongswan(doc: dict, secrets_file: str = "/etc/oeg/swanctl/secrets.yaml") -
     spoke : initiator towards the hub, requests any/any inside the tunnel so the
             hub decides reachability (this is the ADVPN-shaped behaviour we want)
     mesh  : initiator + responder between named peers
+
+    Authentication: PSK by default. When ``vpn.ca`` carries certificate/key
+    material (``cert``, ``node_cert``, ``node_key`` paths), the connection is
+    rendered with ``auth = pubkey`` and the x509 material is referenced so that
+    the deploy step can place it under /etc/swanctl/{x509ca,x509,private}.
     """
     vpn = doc.get("vpn") or {}
+    ca = vpn.get("ca") or {}
+    use_pubkey = bool(ca.get("cert") and ca.get("node_cert") and ca.get("node_key"))
     _, local_if = _tunnel_endpoints(doc)
     lines = ["connections {"]
     for tunnel in vpn.get("tunnels") or []:
@@ -191,9 +387,14 @@ def strongswan(doc: dict, secrets_file: str = "/etc/oeg/swanctl/secrets.yaml") -
         lines.append(f"    local_addrs = {local_address}")
         if kind in ("spoke", "mesh"):
             lines.append(f"    remote_addrs = {ipaddress.ip_address(tunnel['remote'])}")
-        lines.append(f"    local {{ auth = psk  }}")
-        if tunnel.get("type") == "hub":
-            lines.append("    remote { auth = psk  }")
+        if use_pubkey:
+            lines.append("    local { auth = pubkey, certs = node.crt }")
+            if tunnel.get("type") == "hub":
+                lines.append("    remote { auth = pubkey, cacerts = ca.crt }")
+        else:
+            lines.append("    local { auth = psk  }")
+            if tunnel.get("type") == "hub":
+                lines.append("    remote { auth = psk  }")
         lines.append("    children {")
         lines.append(f"      {tunnel['name']}-v4 {{")
         lines.append(f"        local_ts = {local_ts}")
@@ -206,5 +407,8 @@ def strongswan(doc: dict, secrets_file: str = "/etc/oeg/swanctl/secrets.yaml") -
         lines.append("  }")
     lines.append("}")
     lines.append("")
-    lines.append(f"# PSKs: see {secrets_file} (provisioned by oegd-iked, mode 0600)")
+    if use_pubkey:
+        lines.append("# Certificate material: see deploy step (placed under /etc/swanctl/x509*).")
+    else:
+        lines.append(f"# PSKs: see {secrets_file} (provisioned by oegd-iked, mode 0600)")
     return "\n".join(lines) + "\n"

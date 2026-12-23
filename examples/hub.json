@@ -1,5 +1,6 @@
 {
-  "system": {"hostname": "oeg-hub", "timezone": "UTC"},
+  "system": {"hostname": "oeg-hub", "timezone": "UTC",
+    "ntp": ["1.1.1.1", "time.google.com"]},
   "interfaces": [
     {"name": "wan1", "device": "eth0", "address": "10.123.50.10", "prefix": 24, "role": "wan", "wan": true},
     {"name": "lan1", "device": "eth1", "address": "172.27.1.1", "prefix": 24, "role": "lan"},
@@ -20,6 +21,27 @@
       {"name": "spokes-to-lan", "from": "vpn", "to": "lan", "action": "accept"},
       {"name": "lan-to-spokes", "from": "lan", "to": "vpn", "action": "accept"}
     ]
+  },
+  "dhcp": {
+    "scopes": [
+      {"interface": "lan1", "range": ["172.27.1.100", "172.27.1.200"],
+       "gateway": "172.27.1.1", "dns": ["172.27.1.1"], "domain": "lab",
+       "lease": "12h", "reservations": [
+         {"mac": "52:54:00:ab:cd:ef", "address": "172.27.1.10"}
+       ]}
+    ]
+  },
+  "dns": {
+    "forwarders": ["1.1.1.1", "8.8.8.8"],
+    "local_domain": "lab",
+    "records": [
+      {"name": "printer", "type": "A", "value": "172.27.1.50"},
+      {"name": "mail", "type": "CNAME", "value": "oeg.lab"}
+    ]
+  },
+  "monitoring": {
+    "snmp": {"community": "public", "location": "rack-1", "managers": ["172.27.1.17"]},
+    "sflow": {"collector": "172.27.1.17", "port": 6343, "sampling": 1024}
   },
   "vpn": {
     "ca": {"name": "oeg-lab"},

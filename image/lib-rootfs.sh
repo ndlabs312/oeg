@@ -23,4 +23,6 @@ stage_oeg_payload() {
   fi
   install -d -m 0700 "$root/var/lib/oeg"
   chroot "$root" chown oeg:oeg /var/lib/oeg
+  install -d -m 0750 "$root/etc/oeg-certs"
+  chroot "$root" chown root:oeg /etc/oeg-certs
 }

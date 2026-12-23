@@ -15,6 +15,9 @@ if [ "$1" = configure ]; then
 
     # Configuration overlay.
     install -d -o root -g root -m 0755 /etc/oeg
+    # VPN source material is out-of-band input to the privileged apply worker.
+    # The daemon account can read it, but cannot replace files in this tree.
+    install -d -o root -g oeg -m 0750 /etc/oeg-certs
 
     # Management API token: random, oeg:oeg 0600 so the unprivileged service
     # can read it while no other account can. Never regenerate an existing one.
@@ -32,9 +35,12 @@ if [ "$1" = configure ]; then
     # Systemd units changed: reload, and enable on first install only. Starting
     # the API is the operator's decision (a token may not be distributed yet).
     if command -v systemctl >/dev/null 2>&1; then
+        if command -v systemd-tmpfiles >/dev/null 2>&1; then
+            systemd-tmpfiles --create /usr/lib/tmpfiles.d/oeg-runtime.conf >/dev/null 2>&1 || true
+        fi
         systemctl daemon-reload || true
         if [ -z "${2:-}" ]; then
-            systemctl enable oeg-configd.service oeg-firstboot.service oeg-netd.service oeg-deploy.service >/dev/null 2>&1 || true
+            systemctl enable oeg-configd.service oeg-firstboot.service oeg-netd.service oeg-deploy.service oeg-runtime-apply.service >/dev/null 2>&1 || true
         fi
     fi
 fi

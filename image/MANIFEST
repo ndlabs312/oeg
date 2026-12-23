@@ -4,7 +4,8 @@ Distribution: Debian stable (bookworm); archive unpinned unless --snapshot is gi
 Root filesystem: ext4, single MBR primary partition, grub-pc (BIOS)
 Outputs: oeg.qcow2, oeg-rootfs.tar, MANIFEST (with # pinned: line and package versions)
 Guest account: system user oeg (no password, no shell login), /var/lib/oeg 0700
-Services enabled: oeg-configd.service, oeg-firstboot.service, oeg-netd.service
+Services enabled: oeg-configd.service, oeg-firstboot.service, oeg-netd.service,
+                  oeg-deploy.service, oeg-runtime-apply.service
 Not provided: NoCloud seed mount, DHCP client wiring beyond the package,
               cloud image metadata, secure boot, UEFI
 This file describes the image recipe. The generated MANIFEST beside the image

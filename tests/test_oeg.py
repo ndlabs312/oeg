@@ -73,6 +73,27 @@ class SchemaTests(unittest.TestCase):
         self.assertIn("routes[0].iface: unknown interface []", ctx.exception.problems)
         self.assertIn("routing.bgp.peers: must be a list", ctx.exception.problems)
 
+    def test_dhcp_scope_is_validated_against_interface_subnet(self):
+        doc = load_example()
+        schema.validate(doc)
+
+        doc["dhcp"]["scopes"][0]["range"] = ["10.0.0.10", "10.0.0.20"]
+        with self.assertRaises(schema.SchemaError) as ctx:
+            schema.validate(doc)
+        self.assertTrue(any("inside interface" in p for p in ctx.exception.problems))
+
+        doc = load_example()
+        doc["dhcp"]["scopes"][0]["range"] = ["172.27.1.100", "2001:db8::20"]
+        with self.assertRaises(schema.SchemaError) as ctx:
+            schema.validate(doc)
+        self.assertTrue(any("families differ" in p for p in ctx.exception.problems))
+
+        doc = load_example()
+        doc["dhcp"]["scopes"][0]["reservations"][0]["mac"] = "not-a-mac"
+        with self.assertRaises(schema.SchemaError) as ctx:
+            schema.validate(doc)
+        self.assertTrue(any("invalid MAC" in p for p in ctx.exception.problems))
+
 
 class RenderTests(unittest.TestCase):
     def test_nft_syntax_shape(self):
@@ -80,10 +101,10 @@ class RenderTests(unittest.TestCase):
         self.assertIn("table inet oeg", text)
         self.assertIn("chain input", text)
         self.assertIn("type filter hook input priority filter; policy drop;", text)
-        self.assertIn('iifname @zone_lan tcp dport 22 accept', text)
+        self.assertIn('iifname @zone_lan counter tcp dport 22 accept', text)
         self.assertIn("chain output", text)
         self.assertIn("policy drop", text)
-        self.assertIn("ct state established,related accept", text)
+        self.assertIn("ct state established,related counter accept", text)
         self.assertIn('set zone_vpn { type ifname; elements = { "eth2" } }', text)
         self.assertIn("tcp dport { 80, 443 }", text)
         self.assertEqual(text.count("{"), text.count("}"))
@@ -92,7 +113,32 @@ class RenderTests(unittest.TestCase):
         doc = load_example()
         doc["firewall"]["policies"] = [{"name": "deny-all", "from": "wan", "to": "lan", "action": "drop"}]
         text = render.nftables(doc)
-        self.assertIn("oifname @zone_lan drop", text)
+        self.assertIn("oifname @zone_lan counter drop", text)
+
+    def test_tier1_renderers(self):
+        doc = load_example()
+        dnsmasq = render.dnsmasq(doc)
+        self.assertIn("dhcp-range=tag:lan1,172.27.1.100,172.27.1.200,12h", dnsmasq)
+        self.assertIn("interface=eth1", dnsmasq)
+        self.assertIn("dhcp-host=52:54:00:ab:cd:ef,172.27.1.10", dnsmasq)
+        self.assertIn("server=1.1.1.1", dnsmasq)
+        self.assertIn("address=/printer.lab/172.27.1.50", dnsmasq)
+        self.assertIn("cname=mail.lab,oeg.lab", dnsmasq)
+        self.assertIn("rocommunity public 172.27.1.17", render.snmp(doc))
+        self.assertIn("syslocation rack-1", render.snmp(doc))
+        self.assertIn("udpport = 6343", render.sflow(doc))
+        self.assertIn("sampling = 1024", render.sflow(doc))
+        self.assertIn("server 1.1.1.1 iburst", render.chrony(doc))
+        self.assertIn("driftfile /var/lib/chrony/drift", render.chrony(doc))
+
+        bare = load_example()
+        for key in ("dhcp", "dns", "monitoring"):
+            bare.pop(key, None)
+        bare["system"].pop("ntp", None)
+        self.assertIsNone(render.dnsmasq(bare))
+        self.assertIsNone(render.snmp(bare))
+        self.assertIsNone(render.sflow(bare))
+        self.assertIsNone(render.chrony(bare))
 
     def test_nft_nat_masquerades_between_declared_zones(self):
         doc = load_example()
@@ -199,7 +245,10 @@ class StoreTests(unittest.TestCase):
     def test_direct_commit_failure_preserves_pending_candidate(self):
         def apply(doc, rev):
             self.assertEqual(doc["system"]["hostname"], "seed")
-            self.assertEqual(store.candidate(), pending)
+            # The file omits schema.validate's _warnings annotation; the
+            # in-memory object the callback receives still has it.
+            self.assertNotIn("_warnings", store.candidate())
+            self.assertEqual(store.candidate(), {k: v for k, v in pending.items() if k != "_warnings"})
             raise RuntimeError("rejected")
 
         store = self.make(apply=apply)
@@ -211,7 +260,8 @@ class StoreTests(unittest.TestCase):
         with self.assertRaisesRegex(StoreError, "rejected"):
             store.commit_document(seed)
 
-        self.assertEqual(store.candidate(), pending)
+        self.assertNotIn("_warnings", store.candidate())
+        self.assertEqual(store.candidate(), {k: v for k, v in pending.items() if k != "_warnings"})
         self.assertIsNone(store.current())
 
     def test_commit_creates_revision_and_sets_current(self):

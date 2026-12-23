@@ -37,6 +37,10 @@ class DeployTests(unittest.TestCase):
         self.frr_dir.mkdir()
         (self.frr_dir / "daemons").write_text("bgpd=no\nospfd=no\nzebra=yes\n")
         self.swan_dir = self.tmp / "swanctl"
+        self.dnsmasq_dir = self.tmp / "dnsmasq.d"
+        self.snmp_conf = self.tmp / "snmp" / "snmpd.conf"
+        self.sflow_conf = self.tmp / "hsflowd.conf"
+        self.chrony_conf = self.tmp / "chrony" / "chrony.conf"
         self.hosts = self.tmp / "hosts"
         self.hosts.write_text("127.0.0.1\tlocalhost\n127.0.1.1\told-name\n")
         self.hostname = self.tmp / "hostname"
@@ -44,14 +48,22 @@ class DeployTests(unittest.TestCase):
             mock.patch.object(deploy, "FRR_CONF", self.frr_dir / "frr.conf"),
             mock.patch.object(deploy, "FRR_DAEMONS", self.frr_dir / "daemons"),
             mock.patch.object(deploy, "SWANCTL_DIR", self.swan_dir),
+            mock.patch.object(deploy, "DNSMASQ_DIR", self.dnsmasq_dir),
+            mock.patch.object(deploy, "DNSMASQ_CONF", self.dnsmasq_dir / "oeg.conf"),
+            mock.patch.object(deploy, "SNMP_CONF", self.snmp_conf),
+            mock.patch.object(deploy, "SFLOW_CONF", self.sflow_conf),
+            mock.patch.object(deploy, "CHRONY_CONF", self.chrony_conf),
             mock.patch.object(deploy, "HOSTS", self.hosts),
             mock.patch.object(deploy, "HOSTNAME", self.hostname),
+            mock.patch.object(deploy, "MANIFEST", self.tmp / "etc-oeg" / "owned.json"),
+            mock.patch.object(deploy, "ORIG_DIR", self.tmp / "etc-oeg" / "owned-orig"),
         ]
         for p in self._patches:
             p.start()
         # All referenced tools are "installed" unless a test overrides this.
         self.tools = {t: "/usr/bin/" + t for t in
-                      ("hostnamectl", "hostname", "nft", "vtysh", "swanctl", "systemctl", "chown")}
+                      ("hostnamectl", "hostname", "nft", "vtysh", "swanctl", "dnsmasq",
+                       "snmpd", "hsflowd", "chronyd", "systemctl", "chown")}
         self.calls = []  # recorded argv lists
 
     def tearDown(self):
@@ -80,13 +92,16 @@ class DeployTests(unittest.TestCase):
         rows = self.run_deploy(apply=False)
         status = {name: st for name, st, _ in rows}
         self.assertEqual(status["render"], "PLAN")
-        for step in ("hostname", "firewall", "routing", "vpn"):
+        for step in ("hostname", "firewall", "dhcp", "snmp", "sflow", "ntp", "routing", "vpn"):
             self.assertEqual(status[step], "PLAN", step)
         detail = {name: d for name, _, d in rows}
         self.assertIn("oeg-hub", detail["hostname"])
         self.assertIn("nft -f", detail["firewall"])
         self.assertIn("bgpd", detail["routing"])
         self.assertIn("2 connection", detail["vpn"])
+        self.assertIn("1 scope", detail["dhcp"])
+        self.assertIn("1 manager", detail["snmp"])
+        self.assertIn("2 source", detail["ntp"])
         # Plan mode ran no commands and wrote no config.
         self.assertEqual(self.calls, [])
         self.assertFalse((self.frr_dir / "frr.conf").exists())
@@ -119,6 +134,17 @@ class DeployTests(unittest.TestCase):
         self.assertIn("zebra=yes", (self.frr_dir / "daemons").read_text())
         self.assertIn(["systemctl", "restart", "frr"], self.calls)
 
+        # Tier 1 services: generated files are installed and their units are
+        # restarted independently of the routing/VPN steps.
+        self.assertTrue((self.dnsmasq_dir / "oeg.conf").is_file())
+        self.assertIn(["systemctl", "restart", "dnsmasq"], self.calls)
+        self.assertTrue(self.snmp_conf.is_file())
+        self.assertIn(["systemctl", "restart", "snmpd"], self.calls)
+        self.assertTrue(self.sflow_conf.is_file())
+        self.assertIn(["systemctl", "restart", "hsflowd"], self.calls)
+        self.assertTrue(self.chrony_conf.is_file())
+        self.assertIn(["systemctl", "restart", "chronyd"], self.calls)
+
         # vpn: connection file + 0600 secrets with both PSKs, loaded into charon.
         self.assertTrue((self.swan_dir / "oeg.conf").is_file())
         secrets = self.swan_dir / "oeg-secrets.conf"
@@ -144,11 +170,19 @@ class DeployTests(unittest.TestCase):
         self.tools.pop("nft")
         self.tools.pop("vtysh")
         self.tools.pop("swanctl")
+        self.tools.pop("dnsmasq")
+        self.tools.pop("snmpd")
+        self.tools.pop("hsflowd")
+        self.tools.pop("chronyd")
         rows = self.run_deploy(apply=True)
         status = {name: st for name, st, _ in rows}
         self.assertEqual(status["firewall"], "SKIP")
         self.assertEqual(status["routing"], "SKIP")
         self.assertEqual(status["vpn"], "SKIP")
+        self.assertEqual(status["dhcp"], "SKIP")
+        self.assertEqual(status["snmp"], "SKIP")
+        self.assertEqual(status["sflow"], "SKIP")
+        self.assertEqual(status["ntp"], "SKIP")
         self.assertEqual(status["hostname"], "OK")
 
     def test_rejecting_tool_fails_loudly(self):

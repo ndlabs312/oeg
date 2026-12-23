@@ -23,7 +23,13 @@ any other vendor.
 ## Status
 
 This is a development/lab project, not a production release. See
-`ISO_NEXT_STEPS.md` for the current test and release status.
+[FIRMWARE_ROADMAP.md](FIRMWARE_ROADMAP.md) for the December 19 development
+review and next steps toward a persistent appliance with a FortiGate-like GUI.
+[ISO_NEXT_STEPS.md](ISO_NEXT_STEPS.md) records the earlier live-ISO test status.
+For the active two-assistant implementation assignment, see
+[WORK_COORDINATION.md](WORK_COORDINATION.md).
+For the runtime-to-package capability map, see
+[PACKAGE_READINESS.md](PACKAGE_READINESS.md).
 
 ## Layout
 

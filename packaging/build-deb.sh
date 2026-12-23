@@ -60,6 +60,7 @@ install -d -m 0755 "$pkg/DEBIAN" \
   "$pkg/usr/share/oeg/ui" \
   "$pkg/usr/lib/oeg" \
   "$pkg/usr/lib/systemd/system" \
+  "$pkg/usr/lib/tmpfiles.d" \
   "$pkg/etc/ssh/sshd_config.d" \
   "$pkg/etc/sysctl.d"
 
@@ -87,6 +88,7 @@ install -m 0644 "$root"/ui/* "$pkg/usr/share/oeg/ui/"
 # runs /usr/lib/oeg/oeg-deploy and it was previously never staged.
 install -m 0755 "$root"/image/overlay/usr/lib/oeg/* "$pkg/usr/lib/oeg/"
 install -m 0644 "$root"/image/overlay/etc/systemd/system/* "$pkg/usr/lib/systemd/system/"
+install -m 0644 "$root"/image/overlay/etc/tmpfiles.d/* "$pkg/usr/lib/tmpfiles.d/"
 install -m 0644 "$root"/image/overlay/etc/ssh/sshd_config.d/* "$pkg/etc/ssh/sshd_config.d/"
 install -m 0644 "$root"/image/overlay/etc/sysctl.d/* "$pkg/etc/sysctl.d/"
 find "$pkg" -type d -exec chmod 0755 {} +

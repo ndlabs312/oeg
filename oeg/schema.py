@@ -23,9 +23,17 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from urllib.parse import urlsplit
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
 HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+DOMAIN_RE = re.compile(
+    r"^(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"
+)
+DNSMASQ_LEASE_RE = re.compile(r"^[0-9]+[smhdw]?$|^infinite$")
+MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+DNS_RECORD_NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 
 
 class SchemaError(ValueError):
@@ -99,6 +107,18 @@ def validate(doc: dict) -> dict:
     host = system.get("hostname")
     if not isinstance(host, str) or not HOSTNAME_RE.match(host):
         problems.append(f"system.hostname: invalid hostname {host!r}")
+    if "ntp" in system:
+        ntp = _list_of(system, "ntp", "system", problems)
+        for i, server in enumerate(ntp):
+            w = f"system.ntp[{i}]"
+            if not isinstance(server, str):
+                problems.append(f"{w}: must be an IP address or hostname")
+                continue
+            try:
+                ipaddress.ip_address(server)
+            except ValueError:
+                if not DOMAIN_RE.match(server):
+                    problems.append(f"{w}: invalid IP address or hostname {server!r}")
 
     iface_names: dict[str, dict] = {}
     for i, iface in enumerate(_list_of(doc, "interfaces", "", problems)):
@@ -131,6 +151,165 @@ def validate(doc: dict) -> dict:
     warnings: list[str] = []
     if not iface_names:
         warnings.append("interfaces: at least one interface is required")
+
+    dhcp = _object(doc.get("dhcp"), "dhcp", problems)
+    dhcp_scopes = _list_of(dhcp, "scopes", "dhcp", problems)
+    scope_ranges: list[tuple[str, object, object, str]] = []
+    for i, scope in enumerate(dhcp_scopes):
+        w = f"dhcp.scopes[{i}]"
+        if not isinstance(scope, dict):
+            problems.append(f"{w}: must be an object")
+            continue
+        interface = scope.get("interface")
+        _name(interface, f"{w}.interface", problems)
+        iface = iface_names.get(interface) if isinstance(interface, str) else None
+        if iface is None:
+            problems.append(f"{w}.interface: unknown interface {interface!r}")
+
+        range_value = scope.get("range")
+        range_items = range_value if isinstance(range_value, list) else []
+        if not isinstance(range_value, list) or len(range_items) != 2:
+            problems.append(f"{w}.range: must be a 2-item list")
+        range_addrs = []
+        for j, value in enumerate(range_items[:2]):
+            parsed = _ip(value, f"{w}.range[{j}]", problems)
+            if parsed is not None:
+                range_addrs.append(parsed)
+        if len(range_addrs) == 2:
+            if range_addrs[0].version != range_addrs[1].version:
+                problems.append(f"{w}.range: start and end address families differ")
+            elif int(range_addrs[0]) > int(range_addrs[1]):
+                problems.append(f"{w}.range: start address must not be after end address")
+            else:
+                if iface is not None:
+                    iface_addr = _ip(iface.get("address"), f"{w}.interface address", problems)
+                    prefix = iface.get("prefix")
+                    if iface_addr is not None and type(prefix) is int:
+                        try:
+                            iface_net = ipaddress.ip_network(
+                                f"{iface_addr}/{prefix}", strict=False
+                            )
+                        except ValueError:
+                            iface_net = None
+                        if iface_net is not None:
+                            if iface_addr.version != range_addrs[0].version:
+                                problems.append(
+                                    f"{w}.range: address family differs from interface {interface!r}"
+                                )
+                            elif not all(addr in iface_net for addr in range_addrs):
+                                problems.append(
+                                    f"{w}.range: addresses must be inside interface {interface!r} subnet"
+                                )
+                            else:
+                                scope_ranges.append((interface, range_addrs[0], range_addrs[1], w))
+
+        gateway = scope.get("gateway")
+        gateway_addr = None
+        if gateway is None and range_addrs and range_addrs[0].version == 4:
+            problems.append(f"{w}.gateway: required for IPv4 scopes")
+        elif gateway is not None:
+            gateway_addr = _ip(gateway, f"{w}.gateway", problems)
+            if gateway_addr is not None and range_addrs and gateway_addr.version != range_addrs[0].version:
+                problems.append(f"{w}.gateway: address family differs from range")
+
+        dns_servers = _list_of(scope, "dns", w, problems)
+        for j, server in enumerate(dns_servers):
+            _ip(server, f"{w}.dns[{j}]", problems)
+        if "domain" in scope and not isinstance(scope.get("domain"), str):
+            problems.append(f"{w}.domain: must be a string")
+        lease = scope.get("lease")
+        if lease is not None and not (
+            (type(lease) is int and lease > 0)
+            or (isinstance(lease, str) and DNSMASQ_LEASE_RE.match(lease))
+        ):
+            problems.append(f"{w}.lease: invalid dnsmasq lease value {lease!r}")
+
+        reservations = _list_of(scope, "reservations", w, problems)
+        for j, reservation in enumerate(reservations):
+            rw = f"{w}.reservations[{j}]"
+            if not isinstance(reservation, dict):
+                problems.append(f"{rw}: must be an object")
+                continue
+            mac = reservation.get("mac")
+            if not isinstance(mac, str) or not MAC_RE.match(mac):
+                problems.append(f"{rw}.mac: invalid MAC address {mac!r}")
+            address = _ip(reservation.get("address"), f"{rw}.address", problems)
+            if address is not None and len(range_addrs) == 2:
+                if range_addrs[0].version != range_addrs[1].version:
+                    # The range-family problem above is sufficient; avoid a
+                    # cross-family comparison while accumulating all errors.
+                    continue
+                if address.version != range_addrs[0].version:
+                    problems.append(f"{rw}.address: address family differs from range")
+                elif not (range_addrs[0] <= address <= range_addrs[1]):
+                    # The interface subnet is the fallback for reservations
+                    # outside a dynamically allocated range.
+                    iface_net = None
+                    if iface is not None:
+                        iface_addr = _ip(iface.get("address"), f"{w}.interface address", problems)
+                        prefix = iface.get("prefix")
+                        if iface_addr is not None and type(prefix) is int:
+                            try:
+                                iface_net = ipaddress.ip_network(f"{iface_addr}/{prefix}", strict=False)
+                            except ValueError:
+                                pass
+                    if iface_net is None or address not in iface_net:
+                        problems.append(f"{rw}.address: must be inside the scope range or interface subnet")
+
+    for i, (iface_name, start, end, where) in enumerate(scope_ranges):
+        for other_iface, other_start, other_end, other_where in scope_ranges[i + 1:]:
+            if iface_name == other_iface and start <= other_end and other_start <= end:
+                warnings.append(
+                    f"{where}.range overlaps {other_where}.range on interface {iface_name!r}"
+                )
+
+    dns = _object(doc.get("dns"), "dns", problems)
+    for i, forwarder in enumerate(_list_of(dns, "forwarders", "dns", problems)):
+        _ip(forwarder, f"dns.forwarders[{i}]", problems)
+    if "local_domain" in dns:
+        local_domain = dns.get("local_domain")
+        if not isinstance(local_domain, str) or not DOMAIN_RE.match(local_domain):
+            problems.append(f"dns.local_domain: invalid domain {local_domain!r}")
+    for i, record in enumerate(_list_of(dns, "records", "dns", problems)):
+        w = f"dns.records[{i}]"
+        if not isinstance(record, dict):
+            problems.append(f"{w}: must be an object")
+            continue
+        name = record.get("name")
+        if not isinstance(name, str) or not DNS_RECORD_NAME_RE.match(name):
+            problems.append(f"{w}.name: invalid bare hostname {name!r}")
+        record_type = record.get("type")
+        if record_type not in ("A", "AAAA", "CNAME"):
+            problems.append(f"{w}.type: must be A, AAAA, or CNAME")
+        value = record.get("value")
+        if record_type == "A":
+            _ip(value, f"{w}.value", problems, version=4)
+        elif record_type == "AAAA":
+            _ip(value, f"{w}.value", problems, version=6)
+        elif record_type == "CNAME" and (not isinstance(value, str) or not value):
+            problems.append(f"{w}.value: CNAME target must be a non-empty string")
+
+    monitoring = _object(doc.get("monitoring"), "monitoring", problems)
+    snmp = _object(monitoring.get("snmp"), "monitoring.snmp", problems)
+    if snmp:
+        community = snmp.get("community")
+        if not isinstance(community, str) or not community or any(c in community for c in "\r\n"):
+            problems.append("monitoring.snmp.community: must be a non-empty string")
+        if "location" in snmp and not isinstance(snmp.get("location"), str):
+            problems.append("monitoring.snmp.location: must be a string")
+        for i, manager in enumerate(_list_of(snmp, "managers", "monitoring.snmp", problems)):
+            w = f"monitoring.snmp.managers[{i}]"
+            try:
+                ipaddress.ip_address(manager)
+            except (TypeError, ValueError):
+                _network(manager, w, problems)
+    sflow = _object(monitoring.get("sflow"), "monitoring.sflow", problems)
+    if sflow:
+        _ip(sflow.get("collector"), "monitoring.sflow.collector", problems)
+        _port(sflow.get("port", 6343), "monitoring.sflow.port", problems)
+        sampling = sflow.get("sampling", 1024)
+        if type(sampling) is not int or not 1 <= sampling <= 65535:
+            problems.append(f"monitoring.sflow.sampling: must be an integer from 1 to 65535, got {sampling!r}")
 
     for i, route in enumerate(_list_of(doc, "routes", "", problems)):
         w = f"routes[{i}]"
@@ -210,6 +389,9 @@ def validate(doc: dict) -> dict:
     ca = _object(vpn.get("ca"), "vpn.ca", problems)
     if ca:
         _name(ca.get("name"), "vpn.ca", problems)
+        for key in ("cert", "node_cert", "node_key"):
+            if key in ca and not isinstance(ca[key], str):
+                problems.append(f"vpn.ca.{key}: must be a string path")
     tunnel_names = set()
     for i, tunnel in enumerate(_list_of(vpn, "tunnels", "vpn", problems)):
         w = f"vpn.tunnels[{i}]"
@@ -266,6 +448,199 @@ def validate(doc: dict) -> dict:
                 seen_as.add(_asn2)
             for net in _list_of(peer, "networks", w, problems):
                 _network(net, f"{w}.networks", problems)
+
+    ospf = _object(routing.get("ospf"), "routing.ospf", problems)
+    if ospf:
+        area_ids = set()
+        for i, area in enumerate(_list_of(ospf, "areas", "routing.ospf", problems)):
+            w = f"routing.ospf.areas[{i}]"
+            if not isinstance(area, dict):
+                problems.append(f"{w}: must be an object")
+                continue
+            aid = area.get("id")
+            try:
+                aid_addr = ipaddress.ip_address(aid)
+            except (TypeError, ValueError):
+                problems.append(f"{w}.id: not an IP address: {aid!r}")
+                aid_addr = None
+            if aid_addr is not None:
+                if aid_addr.version != 4:
+                    problems.append(f"{w}.id: OSPF area id must be IPv4, got IPv{aid_addr.version}")
+                elif str(aid) in area_ids:
+                    problems.append(f"{w}.id: duplicate area id {aid!r}")
+                else:
+                    area_ids.add(str(aid))
+            for j, net in enumerate(_list_of(area, "networks", w, problems)):
+                parsed = _network(net, f"{w}.networks[{j}]", problems)
+                if parsed is not None and parsed.version != 4:
+                    problems.append(f"{w}.networks[{j}]: OSPFv2 networks must be IPv4, got {net!r}")
+
+    bfd = _object(routing.get("bfd"), "routing.bfd", problems)
+    if bfd:
+        for i, peer in enumerate(_list_of(bfd, "peers", "routing.bfd", problems)):
+            w = f"routing.bfd.peers[{i}]"
+            if not isinstance(peer, dict):
+                problems.append(f"{w}: must be an object")
+                continue
+            _ip(peer.get("address"), f"{w}.address", problems)
+
+    ha = _object(doc.get("ha"), "ha", problems)
+    vrrp_ids: set[str] = set()
+    for i, inst in enumerate(_list_of(ha, "vrrp", "ha", problems)):
+        w = f"ha.vrrp[{i}]"
+        if not isinstance(inst, dict):
+            problems.append(f"{w}: must be an object")
+            continue
+        iface = inst.get("interface")
+        if not isinstance(iface, str) or iface not in iface_names:
+            problems.append(f"{w}.interface: unknown interface {iface!r}")
+        vrid = inst.get("vrid")
+        if type(vrid) is not int or not 1 <= vrid <= 255:
+            problems.append(f"{w}.vrid: must be an integer 1..255, got {vrid!r}")
+        else:
+            key = f"{iface}:{vrid}"
+            if key in vrrp_ids:
+                problems.append(f"{w}: duplicate vrid {vrid} on interface {iface!r}")
+            vrrp_ids.add(key)
+        prio = inst.get("priority")
+        if type(prio) is not int or not 1 <= prio <= 255:
+            problems.append(f"{w}.priority: must be an integer 1..255, got {prio!r}")
+        vip = inst.get("virtual_address")
+        _ip(vip, f"{w}.virtual_address", problems)
+        # The virtual address must live inside the referenced interface's subnet.
+        if isinstance(vip, str) and isinstance(iface, str) and iface in iface_names:
+            iface_doc = iface_names[iface]
+            addr, prefix = iface_doc.get("address"), iface_doc.get("prefix")
+            try:
+                va = ipaddress.ip_address(vip)
+            except ValueError:
+                va = None
+            if addr and not str(addr).startswith("0.") and va is not None:
+                try:
+                    net = ipaddress.ip_network(f"{addr}/{prefix}", strict=False)
+                except ValueError:
+                    net = None
+                if net is not None and va not in net:
+                    problems.append(
+                        f"{w}.virtual_address: {vip!r} is outside interface "
+                        f"{iface!r} subnet {net!r}")
+
+    for i, lm in enumerate(_list_of(doc, "link_monitor", "", problems)):
+        w = f"link_monitor[{i}]"
+        if not isinstance(lm, dict):
+            problems.append(f"{w}: must be an object")
+            continue
+        _name(lm.get("name"), w, problems)
+        iface = lm.get("interface")
+        if not isinstance(iface, str) or iface not in iface_names:
+            problems.append(f"{w}.interface: unknown interface {iface!r}")
+        target = lm.get("target")
+        if isinstance(target, str):
+            try:
+                ipaddress.ip_address(target)
+            except ValueError:
+                pass  # allow hostnames; resolved by the linkd agent
+        else:
+            problems.append(f"{w}.target: must be a string, got {target!r}")
+        if lm.get("proto") not in ("icmp", "tcp", "udp"):
+            problems.append(f"{w}.proto: must be icmp/tcp/udp, got {lm.get('proto')!r}")
+        loss = lm.get("loss_threshold")
+        if loss is not None and (type(loss) is not int or not 0 <= loss <= 100):
+            problems.append(f"{w}.loss_threshold: must be an integer 0..100, got {loss!r}")
+        if lm.get("action") not in (None, "drop"):
+            problems.append(f"{w}.action: only 'drop' is supported, got {lm.get('action')!r}")
+
+    diagnostics = _object(doc.get("diagnostics"), "diagnostics", problems)
+    capture = _object(diagnostics.get("capture"), "diagnostics.capture", problems)
+    if capture:
+        mf = capture.get("max_files")
+        if mf is not None and (type(mf) is not int or not 1 <= mf <= 100):
+            problems.append(f"diagnostics.capture.max_files: must be an integer 1..100, got {mf!r}")
+        mb = capture.get("max_bytes")
+        if mb is not None and (type(mb) is not int or mb < 1048576):
+            problems.append(f"diagnostics.capture.max_bytes: must be an integer >= 1048576 (1 MiB), got {mb!r}")
+    tftp = _object(diagnostics.get("tftp"), "diagnostics.tftp", problems)
+    if tftp:
+        root = tftp.get("root")
+        if root is not None and (not isinstance(root, str) or not root.startswith("/")):
+            problems.append(f"diagnostics.tftp.root: must be an absolute path string, got {root!r}")
+
+    auth = _object(doc.get("auth"), "auth", problems)
+    radius_cfg = _object(auth.get("radius"), "auth.radius", problems)
+    if radius_cfg:
+        host = radius_cfg.get("host")
+        if isinstance(host, str):
+            # allow IP or hostname
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                if not HOSTNAME_RE.match(host):
+                    problems.append(f"auth.radius.host: invalid host {host!r}")
+        else:
+            problems.append(f"auth.radius.host: must be a string, got {host!r}")
+        _port(radius_cfg.get("port", 1812), "auth.radius.port", problems)
+        secret = radius_cfg.get("secret")
+        secret_file = radius_cfg.get("secret_file")
+        if secret is not None and not isinstance(secret, str):
+            problems.append(f"auth.radius.secret: must be a string")
+        if secret_file is not None and (not isinstance(secret_file, str) or not secret_file.startswith("/")):
+            problems.append(f"auth.radius.secret_file: must be an absolute path string")
+        if secret is not None and secret_file is not None:
+            problems.append(f"auth.radius: use either secret or secret_file, not both")
+        if secret is not None:
+            # Inline secret is a LAB-ONLY convenience: it stores the RADIUS
+            # shared secret in cleartext inside the committed revision. The
+            # production-correct form is ``secret_file`` (a 0600 file), which
+            # keeps the secret out of the revisioned config.
+            warnings.append(
+                "auth.radius.secret is lab-only; prefer auth.radius.secret_file "
+                "(0600) so the shared secret is not committed in cleartext")
+        if nas_identifier := radius_cfg.get("nas_identifier"):
+            if not isinstance(nas_identifier, str) or not nas_identifier:
+                problems.append(f"auth.radius.nas_identifier: must be a non-empty string")
+    portal = _object(auth.get("portal"), "auth.portal", problems)
+    if portal:
+        enabled = portal.get("enabled")
+        if enabled is not None and type(enabled) is not bool:
+            problems.append(f"auth.portal.enabled: must be a boolean, got {enabled!r}")
+        listen = portal.get("listen")
+        if listen is not None and (not isinstance(listen, str) or listen != "127.0.0.1"):
+            problems.append(f"auth.portal.listen: this release only supports 127.0.0.1, got {listen!r}")
+        _port(portal.get("port", 8081), "auth.portal.port", problems)
+        redirect = portal.get("redirect_url")
+        if redirect is not None:
+            if not isinstance(redirect, str) or len(redirect) > 2048:
+                problems.append("auth.portal.redirect_url: must be a URL string no longer than 2048 characters")
+            else:
+                try:
+                    parsed = urlsplit(redirect)
+                    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.fragment:
+                        raise ValueError
+                    if any(ord(char) < 0x20 or ord(char) == 0x7f for char in redirect):
+                        raise ValueError
+                except ValueError:
+                    problems.append(f"auth.portal.redirect_url: invalid HTTP(S) URL {redirect!r}")
+        garden = _list_of(portal, "walled_garden", "auth.portal", problems)
+        for i, entry in enumerate(garden):
+            w = f"auth.portal.walled_garden[{i}]"
+            if not isinstance(entry, str) or not entry or len(entry) > 253:
+                problems.append(f"{w}: must be a non-empty host, IP, or CIDR string")
+                continue
+            try:
+                ipaddress.ip_network(entry, strict=False)
+                continue
+            except ValueError:
+                pass
+            if not DOMAIN_RE.match(entry) or entry.endswith("."):
+                problems.append(f"{w}: must be a hostname, IP address, or CIDR")
+        ttl = portal.get("session_ttl", 3600)
+        if type(ttl) is not int or not 60 <= ttl <= 86400:
+            problems.append(f"auth.portal.session_ttl: must be an integer from 60 to 86400, got {ttl!r}")
+        session_secret_file = portal.get("session_secret_file")
+        if session_secret_file is not None and (
+            not isinstance(session_secret_file, str) or not session_secret_file.startswith("/")
+        ):
+            problems.append("auth.portal.session_secret_file: must be an absolute path string")
 
     logging = _object(doc.get("logging"), "logging", problems)
     for i, sink in enumerate(_list_of(logging, "syslog", "logging", problems)):

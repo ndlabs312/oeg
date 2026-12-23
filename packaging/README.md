@@ -79,13 +79,30 @@ loopback at port 8080 and creates a token on first start.
 
 The API also serves the web dashboard. Open it through a local SSH forward and
 sign in with the token from the guest's `/etc/oeg/api.token`. Overview shows
-interfaces and routes from the active revision. Configuration provides JSON
-import, staging, commit, and rollback. Activity shows the revision journal.
+interfaces and routes from the active revision. Configuration provides guided
+forms, JSON import, staging, commit, and rollback. Commit and rollback wait for
+the root-owned local runtime worker to apply the selected revision and report
+success. Requested features whose runtime packages are missing fail the apply.
+The worker renders from the committed revision in a private temporary directory;
+it does not trust rendered files in the oeg-writable state directory.
+VPN certificate and node-key source files must be placed out of band under
+`/etc/oeg-certs`; the privileged worker rejects paths outside that root-owned
+directory.
+The browser can apply changes after an initial runtime revision exists. The disk
+image seed provides that baseline; the live ISO's console setup creates it. A
+fresh package installation with no seed still needs this initial bootstrap
+outside the browser.
 
 The image applies static interfaces and routes. On a committed configuration,
 `oeg-deploy.service` loads the nftables firewall and, when declared, FRR and
 strongSwan configuration. DHCP client startup and live tunnel failover are
 still separate platform work.
+
+Runtime apply recovery currently attempts to reapply the previous revision when
+a service step fails. This is best effort: stale interface addresses/routes are
+not yet removed, and management-affecting changes do not have a timed
+confirmation window. Do not interpret a successful apply as completion of the
+firmware release or as proof of browser-disconnect recovery.
 
 ## Live USB ISO
 

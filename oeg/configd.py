@@ -35,6 +35,11 @@ def apply_config(doc: dict, rev: int, state: Path, check: bool = True) -> list[s
         "firewall.nft": render.nftables(doc),
         "frr.conf": render.frr(doc),
         "swanctl.conf": render.strongswan(doc),
+        "keepalived.conf": render.keepalived(doc),
+        "dnsmasq.conf": render.dnsmasq(doc),
+        "snmpd.conf": render.snmp(doc),
+        "sflow.conf": render.sflow(doc),
+        "chrony.conf": render.chrony(doc),
     }
     results = []
     state.mkdir(parents=True, exist_ok=True)
@@ -51,7 +56,20 @@ def apply_config(doc: dict, rev: int, state: Path, check: bool = True) -> list[s
             target = out / name
             if config is None:
                 target.unlink(missing_ok=True)
-                results.append("no BGP configured")
+                if name == "frr.conf":
+                    results.append("no routing protocol (BGP/OSPF/BFD) configured")
+                elif name == "keepalived.conf":
+                    results.append("no VRRP instances configured")
+                elif name == "dnsmasq.conf":
+                    results.append("no DHCP/DNS configured")
+                elif name == "snmpd.conf":
+                    results.append("no SNMP configured")
+                elif name == "sflow.conf":
+                    results.append("no sFlow configured")
+                elif name == "chrony.conf":
+                    results.append("no NTP configured")
+                else:
+                    results.append("none configured")
             else:
                 (staging / name).replace(target)
                 results.append(f"wrote {target}")
@@ -78,6 +96,28 @@ def _check_rendered(staging: Path, has_bgp: bool) -> list[str]:
         if proc.returncode != 0:
             raise RuntimeError(f"frr validation failed: {proc.stderr.strip()}")
         results.append("frr config passed")
+
+    # Preflight syntax checks for the Tier 1/2 daemons that have a one-shot
+    # --test / -t mode. snmpd and hsflowd have no clean check-the-config-only
+    # flag (they start daemons), so they are deliberately skipped and only
+    # surface at `systemctl restart` — documented, not silently omitted.
+    checks = [
+        ("dnsmasq", "dnsmasq.conf", ["--test", "-C", "{file}"]),
+        ("keepalived", "keepalived.conf", ["-t", "-f", "{file}"]),
+        ("chronyd", "chrony.conf", ["-p", "-f", "{file}"]),
+    ]
+    for tool, rendered_name, args in checks:
+        cfg = staging / rendered_name
+        if not cfg.is_file():
+            continue  # not configured; nothing to check
+        if not shutil.which(tool):
+            continue  # daemon not installed; the deploy step will skip too
+        command = [tool, *[a.replace("{file}", str(cfg)) for a in args]]
+        proc = subprocess.run(command, capture_output=True, text=True,
+                              env={**os.environ, "LC_ALL": "C"})
+        if proc.returncode != 0:
+            raise RuntimeError(f"{tool} validation failed: {(proc.stderr or proc.stdout).strip()}")
+        results.append(f"{tool} config passed")
     return results
 
 

@@ -1,9 +1,9 @@
 [Unit]
 Description=OpenEdge Gate first boot seed
 Documentation=file:///usr/share/doc/oeg/README.md
-# Ordered after the API so the seed's commit is visible to it; the API reads the
-# store on every request, so a later commit needs no restart.
-After=oeg-configd.service
+# Seed the store before the network and runtime apply services, and before the
+# API opens. Firstboot uses the store directly and does not require the API.
+Before=oeg-configd.service
 Wants=oeg-configd.service
 ConditionPathExists=/etc/oeg/seed.json
 ConditionPathExists=!/var/lib/oeg/firstboot-complete

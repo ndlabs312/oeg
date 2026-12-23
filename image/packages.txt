@@ -23,6 +23,7 @@ iproute2
 iputils-ping
 traceroute
 conntrack
+dnsmasq
 dnsutils
 tcpdump
 
@@ -32,6 +33,3 @@ frr
 # IPsec (charon under systemd)
 charon-systemd
 strongswan-swanctl
-
-# DHCP client for WAN interfaces
-isc-dhcp-client

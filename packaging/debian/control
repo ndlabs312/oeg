@@ -9,7 +9,7 @@ Homepage: https://example.invalid/oeg
 Package: oeg
 Architecture: all
 Version: 0.1.0
-Depends: python3 (>= 3.10), systemd, adduser, nftables, iproute2
+Depends: python3 (>= 3.10), systemd, adduser, nftables, iproute2, dnsmasq
 Recommends: frr, charon-systemd
 Description: OpenEdge Gate lab gateway management components
  Declarative configuration store, renderers for nftables, FRR and strongSwan,

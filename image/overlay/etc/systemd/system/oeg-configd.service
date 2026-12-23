@@ -1,7 +1,8 @@
 [Unit]
 Description=OpenEdge Gate management API
 Documentation=file:///usr/share/doc/oeg/README.md
-After=network.target
+Wants=oeg-runtime-apply.service
+After=network.target oeg-runtime-apply.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

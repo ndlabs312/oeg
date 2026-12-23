@@ -88,11 +88,14 @@ def run() -> int:
             current = (state / "current").read_text().strip()
             print(f"configd: committed revision {current}")
 
+            # The appliance-wide apply lock lives in /run/oeg-runtime, which only
+            # exists on a gateway. This namespace and state are private.
+            netd_env = {**os.environ, "OEG_RUNTIME_LOCK_HELD": "1"}
             # Twice: the second pass must be a no-op that still exits 0.
             for attempt in (1, 2):
                 subprocess.run(
                     [sys.executable, "-m", "oeg.netd", "--apply", "--state", str(state)],
-                    check=True,
+                    check=True, env=netd_env,
                 )
                 print(f"netd: apply pass {attempt} ok")
 
