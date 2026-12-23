@@ -1,8 +1,15 @@
 # Phase 0 and Phase 1 evidence (2026-12-23)
 
-Status: **Phase 1 gate passes. Phase 0 gate does not yet pass** (product files are
-still untracked; committing needs authorization). Nothing was committed, built
-as firmware, or booted in a guest.
+Status: **Phase 1 gate passes. The three Phase 0 gate conditions pass**, but the
+line-level review of the GUI and packaging diffs is still open. Nothing was built
+as firmware or booted in a guest.
+
+## Committed baseline
+
+Commit `0bfc907a87fa3f991521a2c3302985b8b378ddf7` on branch
+`phase0-1-baseline` (not pushed). A fresh local clone of it passed
+`bash scripts/ci.sh`: exit 0, 291 tests, namespace selftest PASS. The sections
+below describe the tree as it was just before that commit.
 
 ## Source state
 

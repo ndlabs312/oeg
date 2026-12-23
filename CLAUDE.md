@@ -116,7 +116,7 @@ Tasks:
 - [x] Confirm that no private keys, credentials, API tokens or lab secrets are
       present in source, image overlays or examples.
 - [x] Resolve the two `git diff --check` failures without unrelated formatting.
-- [ ] Record the exact source revision plus the reviewed working-tree patch or
+- [x] Record the exact source revision plus the reviewed working-tree patch or
       create a clean integration commit when explicitly authorized.
 - [ ] Freeze optional feature work until the core acceptance gates pass.
 
@@ -331,8 +331,8 @@ Release-candidate gate:
 
 ## Immediate next work package
 
-Status 2026-12-23: Phase 1 passes. Phase 0 is open until the tree is committed
-and the GUI and packaging diffs are reviewed. See `PHASE0_1_EVIDENCE.md`.
+Status 2026-12-23: Phase 1 passes. Baseline committed as `0bfc907` on
+`phase0-1-baseline`. Phase 0 still needs the GUI and packaging diff review. See `PHASE0_1_EVIDENCE.md`.
 
 The next bounded work package is Phase 0 plus Phase 1 only:
 
