@@ -282,7 +282,7 @@ accept both; if a string is not a valid IP, treat it as a hostname). Optional.
 
 #### 1.4.2 Renderer — `render.chrony(doc)`
 
-``` 
+```
 server 1.1.1.1 iburst
 server time.google.com iburst
 driftfile /var/lib/chrony/drift

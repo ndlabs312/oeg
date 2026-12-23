@@ -49,4 +49,3 @@ to be exercised on an OEG guest with the corresponding system packages.
   idempotent.
 - Run the privileged `nft -c` validation with the counter-bearing ruleset;
   this checkout's CI environment skipped it because `nft` is unavailable.
-
