@@ -20,12 +20,11 @@ class LiveIsoRecipeTest(unittest.TestCase):
                                 capture_output=True)
         self.assertEqual(result.returncode, 2)
 
-    def test_menu_is_live_only_on_both_consoles(self):
+    def test_menu_is_safe_on_both_consoles(self):
         menu = (IMAGE / 'iso' / 'grub.cfg').read_text()
         for text in ('terminal_output console serial', 'nopersistence', 'noswap', 'noresume',
                      'systemd.gpt_auto=0', 'console=tty0 console=ttyS0'):
             self.assertIn(text, menu)
-        self.assertNotIn('install', menu.lower())
         self.assertIn('search --no-floppy --label OEG_LIVE --set=root', menu)
         self.assertIn('live-media=/dev/disk/by-label/OEG_LIVE', menu)
 
@@ -79,6 +78,12 @@ class LiveIsoRecipeTest(unittest.TestCase):
             self.assertEqual(seed['gateway']['inline_config']['interfaces'][0]['device'], 'eth0')
             self.assertEqual(seed['gateway']['inline_config']['interfaces'][1]['device'], 'eth1')
             self.assertIn('start oeg-deploy.service', log.read_text())
+
+    def test_prompts_do_not_wait_for_the_other_console(self):
+        script = (IMAGE / 'iso/overlay/usr/lib/oeg-live/network-setup').read_text()
+        prompts = script.index('mapfile -t devices')
+        self.assertIn('flock -u 8', script[:prompts])
+        self.assertNotIn('flock 8', script[prompts:script.index('valid_gateway "$gateway"')])
 
     def test_console_setup_has_no_autologin_or_shell(self):
         overlay = IMAGE / 'iso' / 'overlay'

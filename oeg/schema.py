@@ -410,6 +410,11 @@ def validate(doc: dict) -> dict:
         remote = _ip(tunnel.get("remote"), f"{w}.remote", problems)
         if local and remote and local.version != remote.version:
             problems.append(f"{w}: local and remote families differ")
+        psk = tunnel.get("psk")
+        # deploy writes this inside a quoted swanctl string that root loads.
+        if psk is not None and (not isinstance(psk, str) or not psk.isprintable()
+                                or '"' in psk or "\\" in psk):
+            problems.append(f"{w}.psk: must be printable text without quotes or backslashes")
         if not tunnel.get("psk") and not (ca and ca.get("name")):
             problems.append(f"{w}: needs either a psk or a configured CA")
         subs = _list_of(tunnel, "subnets", w, problems)

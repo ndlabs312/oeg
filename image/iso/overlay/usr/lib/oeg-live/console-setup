@@ -1,5 +1,6 @@
 #!/bin/bash
-# Live ISO only: run by agetty on the display and serial consoles. Until an
+# Live ISO and installed system: run by agetty on the display and serial
+# consoles. /etc/oeg/installed (present only on disk installs) picks the wording. Until an
 # administrator exists, create one; then hand over to the normal login. This
 # script never opens a shell.
 set -u
@@ -10,7 +11,11 @@ have_admin() { [[ -n $(getent group sudo | cut -d: -f4) ]]; }
 
 exec 9>/run/oeg-live-setup.lock
 while ! have_admin; do
-  printf '\nOpenEdge Gate live session. Nothing on attached disks has been changed.\n'
+  if [[ -e /etc/oeg/installed ]]; then
+    printf '\nOpenEdge Gate first-boot setup.\n'
+  else
+    printf '\nOpenEdge Gate live session. Nothing on attached disks has been changed.\n'
+  fi
   printf 'No network addresses are configured yet.\n\n'
   read -r -p 'New administrator name: ' name || exit 1
   have_admin && break

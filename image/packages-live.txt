@@ -1,3 +1,11 @@
 # Added to packages.txt for the live ISO only.
 live-boot
 live-boot-initramfs-tools
+# Offline disk installer: partitioning, filesystems, extraction and both GRUB
+# platforms (grub-pc comes from packages.txt).
+dosfstools
+e2fsprogs
+fdisk
+grub-efi-amd64-bin
+grub-pc-bin
+squashfs-tools

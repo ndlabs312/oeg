@@ -77,7 +77,33 @@ covers the graph, enablement and this fallback.
 - The changed lab scripts were not run against GNS3.
 - GUI form and packaging diffs have **not** had a line-level review.
 
-## Review findings, not fixed
+## GUI and packaging review (later on 2026-12-23)
+
+Found by driving the GUI in headless Chromium, and fixed in `ui/form.js`:
+
+- rendering edited the draft, so connecting never loaded the gateway config and
+  an empty draft could be staged and committed over it;
+- lists nested in rows (services, ports, reservations, selectors, peers'
+  networks) rendered as a single text box;
+- scalar-list Add/Remove did nothing, row Add in most sections did not redraw,
+  and "Add link monitor" raised an exception;
+- integer lists stored strings once edited.
+
+`tests/test_ui_browser.py` covers these and skips without node and chromium.
+Packaging: `packaging/debian/install` lacked the tmpfiles.d entry (added).
+
+Still open: policies and NAT rules cannot be reordered in the form (Phase 3
+needs this); an interface-less document commits with only a warning; adding the
+`dnsmasq` package may start its default service before OEG configures it (not
+checked in a guest).
+
+`bash scripts/ci.sh` after these changes: exit 0, 301 tests, none skipped.
+
+## Review findings
+
+Items 1 and 2 are fixed, covered by `tests/test_input_validation.py`, along with
+a third found there: `-C` takes millions of bytes, so the 10 MiB per-file cap
+was about 10 TB. Items 3 to 5 are open.
 
 1. `oeg/schema.py` accepts a VPN PSK containing quotes and newlines, and
    `deploy._swanctl_secrets` interpolates it unescaped: an API user can inject

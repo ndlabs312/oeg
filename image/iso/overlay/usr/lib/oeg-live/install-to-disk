@@ -1,0 +1,479 @@
+#!/usr/bin/python3
+"""OpenEdge Gate disk installer (live ISO, "Install" boot entry only).
+
+Order of work: verify the payload, list eligible disks, require a typed
+confirmation, re-check the disk, then write to that disk and no other. Nothing
+is written before the confirmation. No kernel argument or environment variable
+can answer a prompt.
+"""
+import hashlib
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import termios
+import time
+from pathlib import Path
+
+MEDIUM = Path('/run/live/medium')
+TARGET = Path('/run/oeg-install/target')
+CONSOLES = ('/dev/tty1', '/dev/ttyS0')
+
+MIB = 1024 ** 2
+GIB = 1024 ** 3
+ESP_MIB = 512
+BIOS_BOOT_TYPE = '21686148-6449-6E6F-744E-656564454649'
+ESP_TYPE = 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B'
+LINUX_TYPE = '0FC63DAF-8483-4772-8E79-3D69D8477DE4'
+LSBLK_COLUMNS = ('NAME,PATH,TYPE,SIZE,RO,RM,MODEL,SERIAL,WWN,TRAN,FSTYPE,LABEL,'
+                 'MOUNTPOINTS,MAJ:MIN,PTTYPE,START')
+PLAIN_DISK = re.compile(r'(sd[a-z]+|vd[a-z]+|nvme\d+n\d+)$')
+# Signatures that mean the disk belongs to a volume manager, array or swap.
+COMPLEX = {'swap', 'LVM2_member', 'linux_raid_member', 'crypto_LUKS', 'zfs_member',
+           'isw_raid_member', 'ddf_raid_member', 'mpath_member', 'bcache'}
+TOOLS = ('lsblk', 'blkid', 'sfdisk', 'wipefs', 'mkfs.ext4', 'mkfs.fat', 'unsquashfs',
+         'udevadm', 'mount', 'umount', 'findmnt', 'chroot')
+
+
+class InstallError(RuntimeError):
+    pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def run(*command, text=None):
+    proc = subprocess.run(command, input=text, capture_output=True, text=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()[-600:]
+        raise InstallError(f'{command[0]} failed ({proc.returncode}): {detail}')
+    return proc.stdout.strip()
+
+
+# -- payload ---------------------------------------------------------------
+
+def load_payload(medium):
+    """Return the payload metadata after checking size and SHA-256."""
+    squash = medium / 'install/rootfs.squashfs'
+    try:
+        meta = json.loads((medium / 'install/payload.json').read_text())
+        size, digest = int(meta['size']), meta['sha256']
+        int(meta['expanded_bytes'])
+        if squash.stat().st_size != size:
+            raise InstallError('The install payload has the wrong size. The media is damaged.')
+        found = hashlib.sha256()
+        with squash.open('rb') as handle:
+            for chunk in iter(lambda: handle.read(MIB), b''):
+                found.update(chunk)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise InstallError(f'The install payload cannot be read: {exc}') from exc
+    if found.hexdigest() != digest:
+        raise InstallError('The install payload failed its SHA-256 check. The media is damaged.')
+    return meta | {'path': squash}
+
+
+def minimum_size(expanded):
+    """Room for the ESP, the system, its updates and configuration history."""
+    return max(4 * GIB, (ESP_MIB + 1) * MIB + 2 * expanded + GIB)
+
+
+# -- disk discovery --------------------------------------------------------
+
+def walk(node):
+    yield node
+    for child in node.get('children') or []:
+        yield from walk(child)
+
+
+def block_tree():
+    return json.loads(run('lsblk', '--json', '--bytes', '--output', LSBLK_COLUMNS))['blockdevices']
+
+
+def source_disk(tree, device):
+    """Name of the top-level device that carries ``device``. Exactly one."""
+    real = os.path.realpath(device)
+    owners = {top['name'] for top in tree for node in walk(top) if node['path'] == real}
+    if len(owners) != 1:
+        raise InstallError(f'Cannot tell which disk holds the install media ({device}).')
+    return owners.pop()
+
+
+def has_holders(name):
+    try:
+        return any(Path('/sys/class/block', name, 'holders').iterdir())
+    except OSError:
+        return True  # cannot prove it is free
+
+
+def in_use(path):
+    """True when the kernel refuses an exclusive open (mounted, held, claimed)."""
+    try:
+        os.close(os.open(path, os.O_RDONLY | os.O_EXCL))
+    except OSError:
+        return True
+    return False
+
+
+def rejection(disk, source, minimum, holders=has_holders, busy=in_use):
+    """Why ``disk`` must not be offered, or None when it is eligible."""
+    nodes = list(walk(disk))
+    if disk['name'] == source or any(n.get('label') == 'OEG_LIVE' for n in nodes):
+        return 'install media'
+    if disk.get('type') != 'disk' or not PLAIN_DISK.match(disk['name']):
+        return 'not a plain disk'
+    if disk.get('rm') or disk.get('tran') == 'usb':
+        return 'removable or USB'
+    if any(n.get('ro') for n in nodes):
+        return 'read-only'
+    if any(n.get('type') not in ('disk', 'part') for n in nodes):
+        return 'used by a mapped or RAID device'
+    if any(n.get('fstype') in COMPLEX for n in nodes):
+        return 'holds swap, LVM, RAID or encrypted data'
+    if any(point for n in nodes for point in (n.get('mountpoints') or [])):
+        return 'mounted or active'
+    if any(holders(n['name']) for n in nodes):
+        return 'held by another device'
+    if int(disk.get('size') or 0) < minimum:
+        return f'smaller than {minimum / GIB:.1f} GiB'
+    if busy(disk['path']):
+        return 'in use'
+    return None
+
+
+def eligible_disks(tree, source, minimum, **probes):
+    good, bad = [], []
+    for disk in tree:
+        reason = rejection(disk, source, minimum, **probes)
+        if reason is None:
+            good.append(disk)
+        else:
+            bad.append((disk, reason))
+    return good, bad
+
+
+def fingerprint(disk):
+    """Everything that must be unchanged between selection and the first write."""
+    keys = ('name', 'path', 'size', 'model', 'serial', 'wwn', 'maj:min', 'pttype', 'fstype')
+    parts = tuple((n['name'], n.get('size'), n.get('fstype'), n.get('label'))
+                  for n in walk(disk) if n is not disk)
+    return tuple(disk.get(k) for k in keys) + (parts,)
+
+
+def identifier(disk):
+    return (disk.get('serial') or '').strip() or disk['name']
+
+
+def describe(disk):
+    lines = [f"  {disk['path']}  {int(disk['size']) / GIB:.1f} GiB  "
+             f"model: {(disk.get('model') or 'unknown').strip()}  "
+             f"serial: {(disk.get('serial') or 'none').strip()}"]
+    parts = [n for n in walk(disk) if n is not disk]
+    for part in parts:
+        lines.append(f"      {part['path']}  {int(part['size']) / GIB:.2f} GiB  "
+                     f"{part.get('fstype') or 'unknown'}  {part.get('label') or ''}".rstrip())
+    if not parts:
+        lines.append(f"      no partitions ({disk.get('fstype') or 'no filesystem detected'})")
+    return '\n'.join(lines)
+
+
+def confirmed(answer, disk):
+    return answer == f'ERASE {identifier(disk)}'
+
+
+# -- console ---------------------------------------------------------------
+
+class Console:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def say(self, text=''):
+        os.write(self.fd, (text + '\n').encode(errors='replace'))
+
+    def ask(self, prompt):
+        termios.tcflush(self.fd, termios.TCIFLUSH)  # no typed-ahead answers
+        os.write(self.fd, prompt.encode())
+        data = b''
+        while not data.endswith(b'\n'):
+            chunk = os.read(self.fd, 256)
+            if not chunk:
+                raise Cancelled
+            data += chunk
+        return data.decode(errors='replace').strip()
+
+
+def open_console(path):
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    try:
+        attr = termios.tcgetattr(fd)
+        attr[0] |= termios.ICRNL
+        attr[1] |= termios.OPOST | termios.ONLCR
+        attr[2] |= termios.CREAD | termios.CLOCAL
+        attr[3] |= termios.ICANON | termios.ECHO | termios.ECHOE
+        if 'ttyS' in path:
+            attr[4] = attr[5] = termios.B115200
+        termios.tcsetattr(fd, termios.TCSANOW, attr)
+    except termios.error:
+        os.close(fd)
+        raise
+    return Console(fd)
+
+
+def claim_console():
+    """Offer the installer on every console; the first Enter owns it."""
+    consoles = []
+    for path in CONSOLES:
+        try:
+            console = open_console(path)
+            console.say('\nOpenEdge Gate installer. Nothing has been written to any disk.')
+            console.say('Press Enter to run the installer on this console.')
+            consoles.append(console)
+        except (OSError, termios.error):
+            pass
+    while consoles:
+        ready, _, _ = select.select([c.fd for c in consoles], [], [])
+        for console in list(consoles):
+            if console.fd not in ready:
+                continue
+            try:
+                data = os.read(console.fd, 256)
+            except OSError:
+                data = b''
+            if not data:
+                consoles.remove(console)
+            elif b'\n' in data:
+                for other in consoles:
+                    if other is not console:
+                        other.say('The installer is running on the other console.')
+                return console
+    raise InstallError('No usable console')
+
+
+# -- installation ----------------------------------------------------------
+
+def partition_script():
+    return ('label: gpt\n'
+            f'size=1MiB, type={BIOS_BOOT_TYPE}, name="bios"\n'
+            f'size={ESP_MIB}MiB, type={ESP_TYPE}, name="esp"\n'
+            f'type={LINUX_TYPE}, name="oeg-root"\n')
+
+
+def partitions(disk_path):
+    """Partition paths as the kernel reports them, in table order."""
+    for _ in range(50):
+        run('udevadm', 'settle')
+        tree = json.loads(run('lsblk', '--json', '--bytes', '--output', LSBLK_COLUMNS, disk_path))
+        found = [n for n in walk(tree['blockdevices'][0]) if n.get('type') == 'part']
+        if len(found) == 3 and all(n.get('start') is not None for n in found):
+            return [n['path'] for n in sorted(found, key=lambda n: int(n['start']))]
+        time.sleep(0.2)
+    raise InstallError('The new partitions did not appear')
+
+
+def fstab(root_uuid, esp_uuid):
+    return (f'UUID={root_uuid} / ext4 errors=remount-ro 0 1\n'
+            f'UUID={esp_uuid} /boot/efi vfat umask=0077 0 2\n')
+
+
+def check_grub_config(text, root_uuid, boot):
+    """A real entry: existing kernel and initrd, this root, no live options."""
+    linux = re.findall(r'^\s*linux\s+(\S+)\s+(.*)$', text, re.MULTILINE)
+    initrd = re.findall(r'^\s*initrd\s+(\S+)', text, re.MULTILINE)
+    if not re.search(r'^menuentry ', text, re.MULTILINE) or not linux or not initrd:
+        raise InstallError('grub.cfg has no bootable menu entry')
+    kernel, options = linux[0]
+    version = Path(kernel).name.removeprefix('vmlinuz-')
+    if Path(initrd[0]).name != f'initrd.img-{version}':
+        raise InstallError('grub.cfg kernel and initrd do not match')
+    for name in (Path(kernel).name, Path(initrd[0]).name):
+        if not (boot / name).is_file():
+            raise InstallError(f'grub.cfg names a missing file: {name}')
+    words = options.split()
+    if f'root=UUID={root_uuid}' not in words:
+        raise InstallError('grub.cfg does not use the new root filesystem UUID')
+    for _, line in linux:
+        for bad in ('boot=live', 'live-media', 'toram', 'oeg.install'):
+            if bad in line:
+                raise InstallError(f'grub.cfg still carries the live option {bad}')
+    for needed in ('net.ifnames=0', 'biosdevname=0', 'console=ttyS0,115200n8'):
+        if needed not in words:
+            raise InstallError(f'grub.cfg is missing {needed}')
+
+
+def stable_path(disk_path):
+    by_id = Path('/dev/disk/by-id')
+    if by_id.is_dir():
+        for link in sorted(by_id.iterdir()):
+            if os.path.realpath(link) == disk_path:
+                return str(link)
+    return disk_path
+
+
+def install(console, disk, payload, uefi, stage):
+    disk_path = disk['path']
+    mounted = []
+
+    def mount(*args, where):
+        where.mkdir(parents=True, exist_ok=True)
+        run('mount', *args, str(where))
+        mounted.append(where)
+
+    try:
+        stage('partitioning')
+        run('sfdisk', '--wipe', 'always', '--wipe-partitions', 'always', disk_path,
+            text=partition_script())
+        bios, esp, root = partitions(disk_path)
+
+        stage('formatting')
+        run('wipefs', '--all', bios)
+        run('mkfs.fat', '-F', '32', '-n', 'OEG-ESP', esp)
+        # Debian bookworm's GRUB cannot read these two ext4 features.
+        run('mkfs.ext4', '-q', '-F', '-O', '^orphan_file,^metadata_csum_seed', '-L', 'oeg-root', root)
+        run('udevadm', 'settle')
+        root_uuid = run('blkid', '-s', 'UUID', '-o', 'value', root)
+        esp_uuid = run('blkid', '-s', 'UUID', '-o', 'value', esp)
+
+        TARGET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mount('-t', 'ext4', root, where=TARGET)
+
+        stage('copying the system')
+        console.say('Copying the system. This takes a few minutes.')
+        run('unsquashfs', '-f', '-n', '-d', str(TARGET), str(payload['path']))
+        mount('-t', 'vfat', '-o', 'umask=0077', esp, where=TARGET / 'boot/efi')
+        (TARGET / 'etc/fstab').write_text(fstab(root_uuid, esp_uuid))
+
+        stage('building the initramfs')
+        mount('-t', 'proc', 'proc', where=TARGET / 'proc')
+        mount('-t', 'sysfs', 'sysfs', where=TARGET / 'sys')
+        mount('--bind', '/dev', where=TARGET / 'dev')
+        mount('--bind', '/dev/pts', where=TARGET / 'dev/pts')
+        mount('-t', 'tmpfs', 'tmpfs', where=TARGET / 'run')
+        chroot = ('chroot', str(TARGET))
+        run(*chroot, 'update-initramfs', '-u')
+
+        stage('installing the boot loader')
+        if uefi:
+            # Fallback path \EFI\BOOT\BOOTX64.EFI; firmware variables untouched.
+            run(*chroot, 'grub-install', '--target=x86_64-efi', '--efi-directory=/boot/efi',
+                '--removable', '--no-nvram', '--recheck')
+            selections = 'grub-pc grub-pc/install_devices_empty boolean true\n'
+        else:
+            run(*chroot, 'grub-install', '--target=i386-pc', '--recheck', '--no-floppy', disk_path)
+            selections = f'grub-pc grub-pc/install_devices multiselect {stable_path(disk_path)}\n'
+        run(*chroot, 'debconf-set-selections', text=selections)
+        run(*chroot, 'update-grub')
+
+        stage('verifying')
+        check_grub_config((TARGET / 'boot/grub/grub.cfg').read_text(), root_uuid, TARGET / 'boot')
+        if uefi and not (TARGET / 'boot/efi/EFI/BOOT/BOOTX64.EFI').is_file():
+            raise InstallError('The UEFI fallback boot loader is missing')
+        stage('unmounting')
+    finally:
+        failed = sys.exc_info()[0] is not None
+        os.sync()
+        stuck = []
+        for where in reversed(mounted):
+            try:
+                run('umount', str(where))
+            except InstallError:
+                stuck.append(str(where))
+        if stuck and not failed:
+            raise InstallError(f'Could not unmount {", ".join(stuck)}')
+
+
+def find_disks(minimum):
+    device = run('findmnt', '--noheadings', '--output', 'SOURCE', '--mountpoint', str(MEDIUM))
+    tree = block_tree()
+    return eligible_disks(tree, source_disk(tree, device), minimum)
+
+
+def wizard(console, stage):
+    stage('checking the machine')
+    missing = [tool for tool in TOOLS if not any(
+        os.access(os.path.join(d, tool), os.X_OK) for d in os.environ['PATH'].split(':'))]
+    if missing:
+        raise InstallError(f'Missing tools: {", ".join(missing)}')
+    if subprocess.run(['systemd-detect-virt', '--vm', '--quiet']).returncode != 0:
+        raise InstallError('This version installs only into virtual machines.')
+    uefi = Path('/sys/firmware/efi').is_dir()
+
+    stage('verifying the install media')
+    console.say('\nVerifying the install payload...')
+    payload = load_payload(MEDIUM)
+    console.say(f"Payload OK. Source revision: {payload.get('source_revision', 'unknown')}")
+
+    stage('finding disks')
+    run('udevadm', 'settle')
+    minimum = minimum_size(int(payload['expanded_bytes']))
+    good, bad = find_disks(minimum)
+    for disk, reason in bad:
+        if disk.get('type') == 'disk':
+            console.say(f"Not offered: {disk['path']} ({reason})")
+    if not good:
+        console.say(f'\nNo disk can be used. Shut down, attach a blank virtual disk (VDI) of at least '
+                    f'{minimum / GIB:.1f} GiB, and start the installer again.')
+        raise Cancelled
+
+    console.say('\nDisks that can be installed to:')
+    for number, disk in enumerate(good, 1):
+        console.say(f'[{number}]\n{describe(disk)}')
+    answer = console.ask('\nDisk number (Enter to cancel): ')
+    if not answer.isdigit() or not 1 <= int(answer) <= len(good):
+        raise Cancelled
+    disk = good[int(answer) - 1]
+
+    console.say('\n' + '!' * 62)
+    console.say('WARNING: ALL DATA on this disk will be erased. This cannot be undone.')
+    console.say(describe(disk))
+    console.say(f'New layout (GPT): 1 MiB BIOS boot, {ESP_MIB} MiB EFI system (FAT32),\n'
+                f'the rest ext4 root. Boot mode: {"UEFI" if uefi else "BIOS"}.')
+    console.say('!' * 62)
+    answer = console.ask(f'\nType  ERASE {identifier(disk)}  to continue, or press Enter to cancel: ')
+    if not confirmed(answer, disk):
+        raise Cancelled
+
+    stage('re-checking the disk')
+    run('udevadm', 'settle')
+    again = [d for d in find_disks(minimum)[0] if d['name'] == disk['name']]
+    if not again or fingerprint(again[0]) != fingerprint(disk):
+        raise InstallError('The selected disk changed after you chose it. Nothing was written.')
+
+    console.say('')
+    install(console, again[0], payload, uefi, stage)
+    console.say('\nInstallation complete and verified.')
+    console.say('Shut down, REMOVE THE ISO, then boot from the disk. The first boot asks for an')
+    console.say('administrator and the network settings.')
+
+
+def main():
+    if os.geteuid() != 0 or 'oeg.install=1' not in Path('/proc/cmdline').read_text().split():
+        print('install-to-disk runs only from the Install boot entry', file=sys.stderr)
+        return 2
+    subprocess.run(['dmesg', '--console-level', '1'])  # keep prompts readable
+    console = claim_console()
+    stages = ['starting']
+    try:
+        wizard(console, stages.append)
+    except Cancelled:
+        console.say('\nInstallation cancelled. No disk was written.')
+    except Exception as exc:  # never leave the operator at a dead console
+        console.say(f'\nINSTALLATION FAILED while {stages[-1]}: {exc}')
+        writing = 're-checking the disk' in stages and stages[-1] != 're-checking the disk'
+        console.say('The selected disk may be incomplete and may not boot. No other disk was touched.'
+                    if writing else 'No disk was written.')
+    while True:
+        try:
+            answer = console.ask('\nType  s  to shut down or  r  to reboot: ').lower()
+        except (Cancelled, OSError):
+            time.sleep(1)
+            continue
+        if answer in ('s', 'r'):
+            os.sync()
+            run('systemctl', '--no-block', 'poweroff' if answer == 's' else 'reboot')
+            return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

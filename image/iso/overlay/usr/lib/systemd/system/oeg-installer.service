@@ -1,0 +1,12 @@
+[Unit]
+Description=OpenEdge Gate disk installer
+ConditionKernelCommandLine=oeg.install=1
+After=basic.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/oeg-live/install-to-disk
+StandardInput=null
+StandardOutput=journal
+StandardError=journal

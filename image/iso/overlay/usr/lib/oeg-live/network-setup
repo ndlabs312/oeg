@@ -1,5 +1,5 @@
 #!/bin/bash
-# Guided first-boot network setup for the live USB session.
+# Guided first-boot network setup for the live session and disk installs.
 #
 # The live image intentionally ships without a workshop seed because interface
 # names and addresses are hardware-specific. This program creates a minimal,
@@ -12,7 +12,12 @@ state="$root_dir/var/lib/oeg"
 seed="$root_dir/etc/oeg/seed.json"
 sys_class_net=${OEG_SYS_CLASS_NET:-$root_dir/sys/class/net}
 lock_file="$root_dir/run/oeg-live-network.lock"
-marker="$state/live-configured"
+# Disk installs carry /etc/oeg/installed; their state survives reboots.
+if [[ -e "$root_dir/etc/oeg/installed" ]]; then
+  installed=1 marker="$state/setup-complete" lab_name=appliance
+else
+  installed=0 marker="$state/live-configured" lab_name=live-usb
+fi
 
 fail() {
   printf 'Network setup failed: %s\n' "$*" >&2
@@ -94,21 +99,26 @@ activate() {
   touch "$marker"
   chmod 0600 "$marker"
   echo 'Gateway is active: LAN forwarding, nftables policy, and static routing are loaded.'
-  echo 'The live session is non-persistent; repeat setup after reboot unless this image is installed.'
+  if ((installed)); then
+    echo 'The configuration is saved on disk and applies at every boot.'
+  else
+    echo 'The live session is non-persistent; repeat setup after reboot unless this image is installed.'
+  fi
 }
 
-# A second console may invoke the agetty helper while the first console is
-# answering prompts. Wait for the first run, then observe its committed state.
+# Both consoles run this. The lock covers only committing and applying, never
+# the prompts: a console nobody is watching must not leave the other one blank.
+finish_committed() {
+  [[ -e "$state/current" ]] || return 0
+  [[ -e "$marker" ]] && exit 0
+  activate
+  exit $?
+}
 install -d -m 0755 "$(dirname "$lock_file")"
 exec 8>"$lock_file"
 flock 8
-if [[ -e "$marker" && -e "$state/current" ]]; then
-  exit 0
-fi
-if [[ -e "$state/current" ]]; then
-  activate
-  exit $?
-fi
+finish_committed
+flock -u 8
 
 mapfile -t devices < <(interfaces)
 if ((${#devices[@]} < 2)); then
@@ -117,7 +127,11 @@ if ((${#devices[@]} < 2)); then
 fi
 
 printf '\nOpenEdge Gate gateway setup\n'
-printf 'This configures the live session only. Attached disks are not modified.\n\n'
+if ((installed)); then
+  printf 'These settings are saved on this system and kept across reboots.\n\n'
+else
+  printf 'This configures the live session only. Attached disks are not modified.\n\n'
+fi
 printf 'Detected interfaces:\n'
 for i in "${!devices[@]}"; do
   dev=${devices[i]}
@@ -161,7 +175,11 @@ while :; do
   echo 'Use a DNS hostname: letters, digits, and hyphens; no leading/trailing hyphen.'
 done
 
-python3 - "$seed" "$hostname" "$lan_dev" "$lan_cidr" "$wan_dev" "$wan_cidr" "$gateway" <<'PY'
+flock 8
+# The other console may have finished while this one was answering.
+finish_committed
+
+python3 - "$seed" "$hostname" "$lan_dev" "$lan_cidr" "$wan_dev" "$wan_cidr" "$gateway" "$lab_name" <<'PY'
 import ipaddress
 import json
 import os
@@ -169,13 +187,13 @@ import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
-hostname, lan_dev, lan_cidr, wan_dev, wan_cidr, gateway = sys.argv[2:]
+hostname, lan_dev, lan_cidr, wan_dev, wan_cidr, gateway, lab_name = sys.argv[2:]
 lan = ipaddress.ip_interface(lan_cidr)
 wan = ipaddress.ip_interface(wan_cidr)
 doc = {
     "gateway": {
         "hostname": hostname,
-        "lab_name": "live-usb",
+        "lab_name": lab_name,
         "inline_config": {
             "system": {"hostname": hostname, "timezone": "UTC"},
             "interfaces": [

@@ -152,9 +152,10 @@ def main():
         try:
             console = Console(process)
             console.expect('Try OpenEdge Gate', 90)
-            if args.toram:
-                console.send('\x1b[B')
-                time.sleep(0.5)
+            if args.toram:  # third entry, after Install
+                for _ in range(2):
+                    console.send('\x1b[B')
+                    time.sleep(0.5)
             console.send('\r')
             console.expect('New administrator name: ', 90)
             if args.screenshot:

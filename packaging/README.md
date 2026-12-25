@@ -104,15 +104,58 @@ not yet removed, and management-affecting changes do not have a timed
 confirmation window. Do not interpret a successful apply as completion of the
 firmware release or as proof of browser-disconnect recovery.
 
-## Live USB ISO
+## Live and install ISO
 
-The current ISO is a live gateway image, not a disk installer. Build it into a
-fresh output directory with the documented Debian Bookworm container recipe:
+One ISO does both. Its GRUB menu offers:
+
+| Entry | Effect |
+|---|---|
+| Try OpenEdge Gate (live) | default after 10 seconds; temporary settings, no disk writes |
+| Install OpenEdge Gate to disk | starts a wizard; nothing is written before typed confirmation |
+| Try OpenEdge Gate (live, copy to RAM) | live, with the medium copied to memory |
+
+Build it into a fresh output directory in a Debian Bookworm container with
+mount permission:
 
 ```bash
 TMPDIR=/var/tmp bash image/build-iso.sh --build /var/tmp/oeg-iso
 (cd /var/tmp/oeg-iso && sha256sum -c SHA256SUMS)
 ```
+
+### Installing
+
+Scope: virtual machines with a plain SATA, virtio, SCSI or NVMe disk, BIOS or
+UEFI with Secure Boot off. Works offline.
+
+1. Choose Install, then press Enter on the console you want to use.
+2. The installer checks the payload SHA-256 and lists only eligible disks. The
+   install media, removable, read-only, mounted, swap, LVM/RAID/encrypted and
+   undersized disks are not offered.
+3. Pick a disk and type `ERASE <serial>` (the device name if it has no serial).
+4. Shut down, remove the ISO and boot from the disk. The first boot asks once
+   for an administrator and the LAN/WAN settings; they persist across reboots.
+
+Layout: GPT, 1 MiB BIOS boot partition, 512 MiB FAT32 ESP, ext4 root. UEFI
+installs use the fallback path `EFI/BOOT/BOOTX64.EFI` and leave firmware
+variables alone.
+
+If the installation fails or is interrupted, the selected disk may not boot.
+Start the installer again and reinstall it. If first-boot setup is interrupted,
+reboot: the console asks for whatever is still missing and never replaces a
+committed configuration.
+
+The digest on the medium detects damage, not tampering; verify the ISO against
+`SHA256SUMS` (and a signature) before use.
+
+Automated check (QEMU/KVM, sparse disks only):
+
+```bash
+python3 scripts/iso_boot_test.py /var/tmp/oeg-iso/oeg-live.iso
+python3 scripts/iso_install_test.py /var/tmp/oeg-iso/oeg-live.iso --log /tmp/install.log
+python3 scripts/iso_install_test.py /var/tmp/oeg-iso/oeg-live.iso --log /tmp/install-uefi.log --firmware uefi
+```
+
+### Writing to USB
 
 Write `oeg-live.iso` to the test USB device only after confirming its device
 name; writing the image overwrites that device:
@@ -130,9 +173,9 @@ installs a default-drop nftables policy with LAN-to-WAN web/DNS/ICMP rules,
 and masquerades LAN traffic on the WAN. It then starts the normal
 `oeg-firstboot`, `oeg-netd`, and `oeg-deploy` units. The live session does not
 mount or modify an attached target disk, but its configuration is held in the
-live overlay and is lost on reboot. A persistent installer is not included yet.
+live overlay and is lost on reboot. Use the Install entry to keep it.
 
-The checked artifact in this checkout is `image/live/oeg-live.iso`; it passed
+The older live-only artifact in this checkout is `image/live/oeg-live.iso`; it passed
 BIOS and UEFI raw-USB boots, BIOS optical boot, UEFI optical copy-to-RAM, and
 the disk-write control boot under QEMU with a decoy disk containing a
 misleading live pathname. Its SHA-256 is

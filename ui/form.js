@@ -52,6 +52,49 @@ function bindText(input, field, read, write) {
   input.addEventListener('change', () => paintAdvisory(input, field, read()));
 }
 
+/* A box reads one object without creating it and writes keys into it. Rendering
+   must never change the draft: a group appears on its first value and goes away
+   with its last, and writing undefined deletes the key. */
+function rowBox(row) {
+  return {
+    peek: () => row,
+    set(key, value) {
+      if (value === undefined) delete row[key];
+      else row[key] = value;
+    },
+  };
+}
+
+function childBox(parent, name) {
+  const peek = () => {
+    const value = parent.peek()?.[name];
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+  };
+  return {
+    peek,
+    set(key, value) {
+      let object = peek();
+      if (value === undefined) {
+        if (!object) return;
+        delete object[key];
+        if (!Object.keys(object).length) parent.set(name, undefined);
+        return;
+      }
+      if (!object) {
+        object = {};
+        parent.set(name, object);
+      }
+      object[key] = value;
+    },
+  };
+}
+
+/* The draft's own array, or a detached one attached when it gains an entry. */
+function listOf(box, key) {
+  const value = box.peek()?.[key];
+  return Array.isArray(value) ? value : [];
+}
+
 function makeControl(field, path, read, write, draft, index) {
   let input;
   if (field.type === 'select' || field.type === 'ref') {
@@ -98,8 +141,10 @@ function makeControl(field, path, read, write, draft, index) {
 
 function renderListField(card, field, path, values, onChange, index) {
   const rows = el('div', {class: 'scalar-list'});
+  const parse = text => field.item === 'integer' && /^\d+$/.test(text) ? Number(text) : text;
   function commit(next) {
-    onChange(next);
+    values.splice(0, values.length, ...next);
+    onChange(values);
     draw();
   }
   function draw() {
@@ -109,9 +154,9 @@ function renderListField(card, field, path, values, onChange, index) {
       const input = el('input', {type: field.secret ? 'password' : 'text', 'data-path': itemPath, value: String(value), autocomplete: 'off', spellcheck: 'false'});
       index.set(itemPath, input);
       input.addEventListener('input', () => {
-        values[i] = input.value;
+        values[i] = parse(input.value);
         onChange(values);
-        paintAdvisory(input, {type: field.item, required: true}, input.value);
+        paintAdvisory(input, {type: field.item, required: true}, values[i]);
       });
       const remove = el('button', {type: 'button', class: 'icon', text: 'Remove'});
       remove.addEventListener('click', () => commit(values.filter((_, j) => j !== i)));
@@ -143,18 +188,7 @@ function renderObjectList(card, field, path, values, draft, onChange, index) {
     if (!row || typeof row !== 'object') return;
     const base = `${path}[${i}]`;
     const body = el('div', {class: 'row-fields'});
-    for (const sub of field.fields) {
-      body.append(makeControl(
-        sub, `${base}.${sub.key}`,
-        () => row[sub.key],
-        value => {
-          if (value === undefined) delete row[sub.key];
-          else row[sub.key] = value;
-          onChange();
-        },
-        draft, index,
-      ));
-    }
+    renderFields(body, field.fields, base, rowBox(row), draft, onChange, index);
     const remove = el('button', {type: 'button', class: 'icon', text: 'Remove'});
     remove.addEventListener('click', () => commit(values.filter((_, j) => j !== i)));
     const article = el('article', {class: 'obj-row', 'data-path': base}, [
@@ -203,48 +237,39 @@ function renderPair(card, field, path, value, onChange, index) {
   ]));
 }
 
-function renderFields(container, fields, base, readObj, draft, onChange, index) {
+function renderFields(container, fields, base, box, draft, onChange, index) {
   for (const field of fields) {
     const path = base ? `${base}.${field.key}` : field.key;
+    const read = () => box.peek()?.[field.key];
+    const store = values => box.set(field.key, values.length ? values : undefined);
     if (field.type === 'list') {
-      if (!Array.isArray(readObj()[field.key])) readObj()[field.key] = [];
-      renderListField(container, field, path, readObj()[field.key], () => onChange(), index);
+      renderListField(container, field, path, listOf(box, field.key), values => {
+        store(values);
+        onChange();
+      }, index);
     } else if (field.type === 'objects') {
-      if (!Array.isArray(readObj()[field.key])) readObj()[field.key] = [];
-      renderObjectList(container, field, path, readObj()[field.key], draft, onChange, index);
+      const values = listOf(box, field.key);
+      renderObjectList(container, field, path, values, draft, rebuild => {
+        if (rebuild) store(values);
+        onChange(rebuild);
+      }, index);
     } else if (field.type === 'pair') {
-      renderPair(container, field, path, readObj()[field.key], value => {
-        readObj()[field.key] = value;
+      renderPair(container, field, path, read(), value => {
+        box.set(field.key, value.some(Boolean) ? value : undefined);
         onChange();
       }, index);
     } else if (field.type === 'group') {
-      // Do not create the object just by rendering. An opened section must not
-      // stage an empty "bgp": {} that the schema then rejects. The object
-      // appears on the first keystroke, which is also what serialize prunes
-      // back out if the operator clears it.
       const group = el('fieldset', {class: 'group'});
       group.append(el('legend', {text: field.label}));
       if (field.help) group.append(el('p', {class: 'hint', text: field.help}));
-      const holder = () => {
-        if (!readObj()[field.key] || typeof readObj()[field.key] !== 'object' || Array.isArray(readObj()[field.key])) {
-          readObj()[field.key] = {};
-        }
-        return readObj()[field.key];
-      };
-      renderFields(group, field.fields, path, holder, draft, onChange, index);
+      renderFields(group, field.fields, path, childBox(box, field.key), draft, onChange, index);
       index.set(path, group);
       container.append(group);
     } else {
-      container.append(makeControl(
-        field, path,
-        () => readObj()[field.key],
-        value => {
-          if (value === undefined) delete readObj()[field.key];
-          else readObj()[field.key] = value;
-          onChange();
-        },
-        draft, index,
-      ));
+      container.append(makeControl(field, path, read, value => {
+        box.set(field.key, value);
+        onChange();
+      }, draft, index));
     }
   }
 }
@@ -252,7 +277,7 @@ function renderFields(container, fields, base, readObj, draft, onChange, index) 
 function renderObjectRow(list, spec, row, i, draft, onChange, index) {
   const base = `${spec.id}[${i}]`;
   const body = el('div', {class: 'row-fields'});
-  renderFields(body, spec.fields, base, () => row, draft, () => onChange(), index);
+  renderFields(body, spec.fields, base, rowBox(row), draft, onChange, index);
   const remove = el('button', {type: 'button', class: 'icon', text: 'Remove'});
   remove.addEventListener('click', () => {
     draft[spec.id].splice(i, 1);
@@ -292,8 +317,7 @@ function renderSection(spec, draft, mount, onChange) {
   const body = el('div', {class: 'section-body'});
 
   if (!spec.list) {
-    if (!draft[spec.id] || typeof draft[spec.id] !== 'object') draft[spec.id] = {};
-    renderFields(body, spec.fields, spec.id, () => draft[spec.id], draft, () => onChange(), index);
+    renderFields(body, spec.fields, spec.id, childBox(rowBox(draft), spec.id), draft, onChange, index);
   } else {
     const rows = el('div', {class: 'obj-list'});
     (draft[spec.id] || []).forEach((row, i) => renderObjectRow(rows, spec, row, i, draft, rebuild => onChange(rebuild), index));
@@ -302,7 +326,7 @@ function renderSection(spec, draft, mount, onChange) {
     add.addEventListener('click', () => {
       const blank = {};
       for (const field of spec.fields) if (field.type === 'select' && field.options) blank[field.key] = field.options[0];
-      draft[spec.id].push(blank);
+      (draft[spec.id] ||= []).push(blank);
       onChange(true);
     });
     body.append(add);

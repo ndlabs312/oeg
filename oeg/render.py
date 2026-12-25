@@ -45,7 +45,12 @@ def _tunnel_endpoints(doc: dict) -> tuple[dict, dict]:
 
 def nftables(doc: dict) -> str:
     """Render firewall zones/policies/interface addressing as an nftables ruleset."""
-    lines = ["table inet oeg {", "  # interfaces are members of zones; traffic is filtered on zones"]
+    # `nft -f` appends to an existing table, so replace OEG's own tables in the
+    # same transaction. Declaring first makes the delete safe on a first load;
+    # oeg_nat is dropped even when no NAT rule remains. Other tables are kept.
+    lines = ["table inet oeg", "delete table inet oeg",
+             "table ip oeg_nat", "delete table ip oeg_nat", "",
+             "table inet oeg {", "  # interfaces are members of zones; traffic is filtered on zones"]
     devices = {iface["name"]: iface["device"] for iface in doc.get("interfaces") or []}
     zone_names = set()
     for zone in (doc.get("firewall") or {}).get("zones") or []:

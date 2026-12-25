@@ -111,7 +111,7 @@ Tasks:
       and owner.
 - [x] Separate generated artifacts and historical agent work orders from files
       required by the product or its tests.
-- [ ] Review the runtime worker, ownership-manifest deletion path, GUI forms,
+- [x] Review the runtime worker, ownership-manifest deletion path, GUI forms,
       portal/RADIUS code and packaging changes as distinct diffs.
 - [x] Confirm that no private keys, credentials, API tokens or lab secrets are
       present in source, image overlays or examples.
@@ -332,7 +332,8 @@ Release-candidate gate:
 ## Immediate next work package
 
 Status 2026-12-23: Phase 1 passes. Baseline committed as `0bfc907` on
-`phase0-1-baseline`. Phase 0 still needs the GUI and packaging diff review. See `PHASE0_1_EVIDENCE.md`.
+`phase0-1-baseline`. The diff
+review is done; see the evidence file for fixes and open findings. See `PHASE0_1_EVIDENCE.md`.
 
 The next bounded work package is Phase 0 plus Phase 1 only:
 

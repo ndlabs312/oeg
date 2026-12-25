@@ -1,0 +1,12 @@
+#!/bin/sh
+# Boot the installer instead of the live system, only for the exact flag
+# oeg.install=1. No login, network service or live setup is started then.
+set -eu
+early=${2:?}
+for word in $(cat "${OEG_CMDLINE:-/proc/cmdline}"); do
+  [ "$word" = oeg.install=1 ] || continue
+  ln -sf /usr/lib/systemd/system/oeg-install.target "$early/default.target"
+  ln -sf /dev/null "$early/autovt@.service"
+  ln -sf /dev/null "$early/getty@.service"
+  ln -sf /dev/null "$early/serial-getty@.service"
+done

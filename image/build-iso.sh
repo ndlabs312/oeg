@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OpenEdge Gate live USB/optical ISO (live session only, no installer).
+# OpenEdge Gate USB/optical ISO: live session and offline disk installer.
 #
 # Debian rootfs -> SquashFS -> live-boot initramfs -> GRUB hybrid ISO. Needs
 # root with mount permission; no loop devices. The inputs are clean: there is no
@@ -15,6 +15,10 @@ Usage: build-iso.sh [--suite CODENAME] [--snapshot YYYYMMDDTHHMMSSZ]
   --build DIR       write oeg-live.iso, MANIFEST and SHA256SUMS into DIR
                     (requires root, downloads; set TMPDIR to a filesystem that
                     allows device nodes)
+
+The ISO boots "Try (live)" by default, "Install to disk" (a wizard that asks
+before erasing) or "Try (live, copy to RAM)". OEG_SOURCE_REVISION overrides the
+source revision recorded in the build metadata.
 USAGE
 }
 
@@ -50,9 +54,10 @@ if [[ $action == plan ]]; then
   printf '  pin:       %s\n  suite:     %s (Debian, amd64)\n  mirror:    %s\n' "$label" "$suite" "$mirror"
   printf '  packages:  %s\n' "$include"
   printf '  payload:   shared with build-image.sh (image/lib-rootfs.sh) + image/iso/overlay\n'
+  printf '  install:   install/rootfs.squashfs + payload.json (SHA-256), separate sanitized system\n'
   printf '  clean:     no seed (example only), no credentials, identity sanitized\n'
   printf '  enable:    %s\n' "${units[*]}"
-  printf '  boot:      GRUB hybrid ISO (BIOS + UEFI + raw USB), guided live gateway setup, no Secure Boot\n'
+  printf '  boot:      GRUB hybrid ISO (BIOS + UEFI + raw USB), live, disk install and copy-to-RAM entries; no Secure Boot\n'
   printf '  outputs:   oeg-live.iso, MANIFEST, SHA256SUMS\n'
   exit 0
 fi
@@ -71,13 +76,13 @@ for artifact in oeg-live.iso MANIFEST SHA256SUMS; do
 done
 
 work=$(mktemp -d -t oeg-iso.XXXXXXXX)
-root="$work/root" tree="$work/iso"
+root="$work/root" tree="$work/iso" target="$work/install-root"
 cleanup() {
   local status=$?
   trap - EXIT
-  for m in dev proc; do
-    if mountpoint -q "$root/$m" && ! umount -R "$root/$m"; then
-      echo "Could not unmount $root/$m. Leaving $work for recovery." >&2
+  for m in "$root/dev" "$root/proc" "$target/dev" "$target/proc"; do
+    if mountpoint -q "$m" && ! umount -R "$m"; then
+      echo "Could not unmount $m. Leaving $work for recovery." >&2
       exit 1
     fi
   done
@@ -87,11 +92,52 @@ cleanup() {
 trap cleanup EXIT
 chmod 0755 "$work"
 
-mkdir -p "$root" "$tree/live" "$tree/boot/grub"
+mkdir -p "$root" "$tree/live" "$tree/boot/grub" "$tree/install"
 debootstrap --arch=amd64 --variant=minbase --include="$include" "$suite" "$root" "$mirror"
 
 . "$base/image/lib-rootfs.sh"
 stage_oeg_payload "$root" "$base"
+
+mount_chroot() {
+  mount -t proc proc "$1/proc"
+  mount --rbind /dev "$1/dev"
+  mount --make-rslave "$1/dev"
+}
+umount_chroot() {
+  umount -R "$1/dev"
+  umount "$1/proc"
+}
+sanitize() {
+  : > "$1/.oeg-staging-root"
+  bash "$base/image/sanitize-rootfs.sh" "$1"
+  rm -f "$1/.oeg-staging-root"
+}
+
+# The installed system is a separate copy, taken before any live-only file is
+# added. It is never made from a running live session.
+cp -a "$root" "$target"
+mv "$target/etc/oeg/seed.json" "$target/usr/share/oeg/seed.example.json"
+printf 'installed by the OpenEdge Gate ISO\n' > "$target/etc/oeg/installed"
+# Same first-boot setup as the live session; the installer itself stays out.
+for file in usr/lib/oeg-live/console-setup usr/lib/oeg-live/network-setup \
+    etc/systemd/system/getty@tty1.service.d/10-oeg-live.conf \
+    etc/systemd/system/serial-getty@ttyS0.service.d/10-oeg-live.conf; do
+  install -D -m "$(stat -c %a "$base/image/iso/overlay/$file")" \
+    "$base/image/iso/overlay/$file" "$target/$file"
+done
+cp -a --no-preserve=ownership "$base/image/install-overlay/." "$target/"
+printf '# written by the installer\n' > "$target/etc/fstab"
+# debootstrap copied the build host's resolver configuration.
+: > "$target/etc/resolv.conf"
+mkdir -p "$target/etc/initramfs-tools/conf.d" "$target/boot/efi"
+printf 'RESUME=none\n' > "$target/etc/initramfs-tools/conf.d/resume"
+mount_chroot "$target"
+chroot "$target" dpkg --purge live-boot live-boot-doc live-boot-initramfs-tools
+chroot "$target" systemctl enable "${units[@]}" serial-getty@ttyS0.service
+chroot "$target" update-initramfs -u
+chroot "$target" apt-get clean
+umount_chroot "$target"
+sanitize "$target"
 cp -a --no-preserve=ownership "$base/image/iso/overlay/." "$root/"
 
 # The workshop seed assigns fixed addresses to eth0/eth1. A live session on
@@ -102,18 +148,12 @@ printf '# live session: no disks are mounted\n' > "$root/etc/fstab"
 mkdir -p "$root/etc/initramfs-tools/conf.d"
 printf 'RESUME=none\n' > "$root/etc/initramfs-tools/conf.d/resume"
 
-mount -t proc proc "$root/proc"
-mount --rbind /dev "$root/dev"
-mount --make-rslave "$root/dev"
+mount_chroot "$root"
 chroot "$root" systemctl enable "${units[@]}"
 chroot "$root" update-initramfs -u
 chroot "$root" apt-get clean
-umount -R "$root/dev"
-umount "$root/proc"
-
-: > "$root/.oeg-staging-root"
-bash "$base/image/sanitize-rootfs.sh" "$root"
-rm -f "$root/.oeg-staging-root"
+umount_chroot "$root"
+sanitize "$root"
 
 kernels=("$root"/boot/vmlinuz-*) initrds=("$root"/boot/initrd.img-*)
 [[ ${#kernels[@]} -eq 1 && -f ${kernels[0]} && ${#initrds[@]} -eq 1 && -f ${initrds[0]} ]] \
@@ -122,11 +162,33 @@ cp "${kernels[0]}" "$tree/live/vmlinuz"
 cp "${initrds[0]}" "$tree/live/initrd.img"
 cp "$base/image/iso/grub.cfg" "$tree/boot/grub/grub.cfg"
 mksquashfs "$root" "$tree/live/filesystem.squashfs" -comp zstd -noappend -quiet -no-progress
+mksquashfs "$target" "$tree/install/rootfs.squashfs" -comp zstd -noappend -quiet -no-progress
+
+revision=${OEG_SOURCE_REVISION:-}
+if [[ -z $revision ]] && command -v git >/dev/null; then
+  revision=$(git -c safe.directory='*' -C "$base" rev-parse HEAD 2>/dev/null || true)
+  [[ -z $revision || -z $(git -c safe.directory='*' -C "$base" status --porcelain 2>/dev/null) ]] \
+    || revision+=-dirty
+fi
+payload_sha=$(sha256sum "$tree/install/rootfs.squashfs" | cut -d' ' -f1)
+payload_size=$(stat -c %s "$tree/install/rootfs.squashfs")
+expanded=$(du -s --block-size=1 "$target" | cut -f1)
+awk '/^Package: /{p=$2} /^Version: /{v=$2} /^Status: /{s=$0} /^$/{if (s ~ / installed$/) print p "\t" v; s=""}
+     END{if (s ~ / installed$/) print p "\t" v}' "$target/var/lib/dpkg/status" \
+  | LC_ALL=C sort > "$tree/install/packages.txt"
+printf '{"sha256": "%s", "size": %s, "expanded_bytes": %s, "source_revision": "%s"}\n' \
+  "$payload_sha" "$payload_size" "$expanded" "${revision:-unknown}" > "$tree/install/payload.json"
+
 grub-mkrescue -o "$work/oeg-live.iso" "$tree" -- -volid OEG_LIVE
 
 {
   printf '# pinned: %s\nSuite: %s\nMirror: %s\nArchitecture: amd64\n' "${snapshot:-no}" "$suite" "$mirror"
-  printf 'Built: %s\n# Payload:\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf 'Built: %s\nSource revision: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${revision:-unknown}"
+  printf '# Install payload:\n'
+  cat "$tree/install/payload.json"
+  printf '# Install packages:\n'
+  cat "$tree/install/packages.txt"
+  printf '# Payload:\n'
   (cd "$root" && find usr/lib/python3/dist-packages/oeg usr/share/oeg usr/lib/oeg -type f -print0 \
     | LC_ALL=C sort -z | xargs -0 sha256sum)
   printf '# Packages:\n'

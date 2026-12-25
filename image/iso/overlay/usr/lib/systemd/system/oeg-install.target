@@ -1,0 +1,6 @@
+[Unit]
+Description=OpenEdge Gate installer
+Requires=basic.target
+After=basic.target
+Wants=oeg-installer.service
+AllowIsolate=yes

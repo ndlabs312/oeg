@@ -56,6 +56,16 @@ check 'bad suite rejected' \
 check 'no action rejected' \
   bash -c "! bash '$oeg/image/build-image.sh' 2>/dev/null"
 
+echo '== Live/install ISO recipe =='
+iso_plan=$(bash "$oeg/image/build-iso.sh" --print-plan)
+check 'plan names the install payload' grep -q 'install/rootfs.squashfs' <<<"$iso_plan"
+check 'menu offers install' grep -q '^menuentry "Install OpenEdge Gate to disk"' "$oeg/image/iso/grub.cfg"
+check 'live stays the default' grep -qx 'set default=0' "$oeg/image/iso/grub.cfg"
+for tool in dosfstools e2fsprogs fdisk grub-efi-amd64-bin grub-pc-bin squashfs-tools; do
+  check "live ISO carries $tool" grep -qx "$tool" "$oeg/image/packages-live.txt"
+done
+check 'installer is executable' test -x "$oeg/image/iso/overlay/usr/lib/oeg-live/install-to-disk"
+
 echo '== Overlay units =='
 sysdir="$oeg/image/overlay/etc/systemd/system"
 check 'configd runs as oeg' grep -qx 'User=oeg' "$sysdir/oeg-configd.service"

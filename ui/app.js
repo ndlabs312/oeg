@@ -133,7 +133,7 @@ function renderSections() {
     sections.push(form.renderSection(spec, draft, mount, rebuild => {
       checked = false;
       if (rebuild) renderSections();
-      else updateControls();
+      updateControls();
       renderOverview();
     }));
   }
@@ -282,7 +282,7 @@ byId('setup-apply').addEventListener('click', () => {
     status('Fill in hostname, both devices, both addresses, and the default gateway.', true);
     return;
   }
-  draft.system.hostname = hostname;
+  (draft.system ||= {}).hostname = hostname;
   const upsert = (name, device, address, prefix, role) => {
     const existing = draft.interfaces.find(row => row.name === name);
     const next = {name, device, address, prefix: Number(prefix), role};

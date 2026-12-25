@@ -28,6 +28,7 @@ collector — those are out of scope for a lab diagnostics feature.
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -36,6 +37,8 @@ from pathlib import Path
 
 DEFAULT_MAX_FILES = 10
 DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB per file
+# A Linux interface name. It is also part of the capture file name.
+INTERFACE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,14}")
 
 
 class CaptureError(RuntimeError):
@@ -80,6 +83,10 @@ class CaptureManager:
     def start(self, interface: str, capture_filter: str | None = None) -> CaptureState:
         """Start a capture on ``interface``. Idempotent: if already running,
         return the current state without launching a second process."""
+        if not INTERFACE_RE.fullmatch(interface):
+            raise CaptureError(f"invalid interface name: {interface!r}")
+        if capture_filter and capture_filter.lstrip().startswith("-"):
+            raise CaptureError("capture filter must not start with '-'")
         self.captures_dir.mkdir(parents=True, exist_ok=True)
         existing = self.status()
         if existing.running:
@@ -88,9 +95,10 @@ class CaptureManager:
         path = self.captures_dir / f"{interface}-{int(time.time())}.pcap"
         tcpdump = self._resolve_tcpdump()
         argv = [tcpdump, "-i", interface, "-w", str(path), "-U",
-                "-C", str(self.max_bytes), "-W", str(self.max_files)]
+                # tcpdump counts -C in millions of bytes.
+                "-C", str(max(1, self.max_bytes // 1_000_000)), "-W", str(self.max_files)]
         if capture_filter:
-            argv.append(capture_filter)
+            argv += ["--", capture_filter]
         try:
             # detach from our file descriptors so the child survives us, but
             # keep the pid so stop() can signal it.
